@@ -1,0 +1,310 @@
+import { useEffect, useState } from "react";
+import { Plus, Archive, CheckCircle2, Edit3 } from "lucide-react";
+import { apiRequest } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
+
+const EMPTY_FORM = {
+  title: "",
+  topic: "Basics",
+  difficulty: "easy",
+  visibility: "private",
+  statement: "",
+  input_format: "",
+  output_format: "",
+  constraints: "",
+  allowed_languages: ["c", "cpp", "java", "python"],
+  time_limit_ms: 1000,
+  memory_limit_mb: 128,
+  checker_mode: "exact",
+  sample_cases: [{ input: "", output: "", explanation: "" }],
+  hidden_cases: [{ input: "", output: "" }],
+};
+
+export default function ProblemBankPage() {
+  const { user } = useAuth();
+  const [items, setItems] = useState([]);
+  const [editingId, setEditingId] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [showEditor, setShowEditor] = useState(false);
+  const [formId, setFormId] = useState(() => `f-${Date.now()}`);
+  const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
+
+  async function load() {
+    try {
+      const res = await apiRequest("/api/problems?scope=mine&limit=50");
+      setItems(res.items || []);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  function startCreate() {
+    setEditingId(null);
+    setForm({ ...EMPTY_FORM, visibility: user?.role === "admin" ? "public" : "private" });
+    setFormId(`f-${Date.now()}-${Math.random()}`);
+    setShowEditor(true);
+    setError("");
+    setMsg("");
+  }
+
+  async function startEdit(id) {
+    setError("");
+    setMsg("");
+    try {
+      const res = await apiRequest(`/api/problems/${id}?edit=1`);
+      const p = res.problem;
+      setEditingId(id);
+      setForm({
+        title: p.title,
+        topic: p.topic,
+        difficulty: p.difficulty,
+        visibility: p.visibility,
+        statement: p.statement,
+        input_format: p.input_format,
+        output_format: p.output_format,
+        constraints: p.constraints || "",
+        allowed_languages: p.allowed_languages || ["python"],
+        time_limit_ms: p.time_limit_ms,
+        memory_limit_mb: p.memory_limit_mb,
+        checker_mode: p.checker_mode || "exact",
+        sample_cases: p.sample_cases?.length ? p.sample_cases : [{ input: "", output: "", explanation: "" }],
+        hidden_cases: p.hidden_cases?.length ? p.hidden_cases : [{ input: "", output: "" }],
+      });
+      setShowEditor(true);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function save(e) {
+    e.preventDefault();
+    setError("");
+    setMsg("");
+    try {
+      if (editingId) {
+        await apiRequest(`/api/problems/${editingId}`, { method: "PUT", body: form });
+        setMsg("Saved new immutable problem version.");
+      } else {
+        await apiRequest("/api/problems", { method: "POST", body: { ...form, client_form_id: formId } });
+        setMsg("Created draft problem.");
+      }
+      setShowEditor(false);
+      await load();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function publish(id) {
+    try {
+      await apiRequest(`/api/problems/${id}/publish`, { method: "POST" });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function archive(id) {
+    try {
+      await apiRequest(`/api/problems/${id}/archive`, { method: "POST" });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+        <div>
+          <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>Question Bank</h1>
+          <p style={{ color: "var(--cz-text-secondary)", fontSize: "0.9rem" }}>
+            Hidden test cases are stored separately and never returned to students. Starter code is prohibited.
+          </p>
+        </div>
+        <button type="button" className="cz-btn cz-btn-primary" onClick={startCreate}>
+          <Plus size={16} /> New Problem
+        </button>
+      </div>
+
+      {msg && <div className="cz-alert cz-alert-success">{msg}</div>}
+      {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
+
+      {showEditor && (
+        <section className="cz-card">
+          <h2 className="cz-card-title" style={{ marginBottom: 14 }}>
+            {editingId ? "Edit Problem (saves new immutable version)" : "Create Problem"}
+          </h2>
+          <form className="cz-form-grid" onSubmit={save}>
+            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 12 }}>
+              <div className="cz-field">
+                <label htmlFor="pb-title">Title</label>
+                <input id="pb-title" className="cz-input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} required />
+              </div>
+              <div className="cz-field">
+                <label htmlFor="pb-topic">Topic</label>
+                <input id="pb-topic" className="cz-input" value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} required />
+              </div>
+              <div className="cz-field">
+                <label htmlFor="pb-diff">Difficulty</label>
+                <select id="pb-diff" className="cz-select" value={form.difficulty} onChange={(e) => setForm({ ...form, difficulty: e.target.value })}>
+                  <option value="easy">Easy</option>
+                  <option value="medium">Medium</option>
+                  <option value="hard">Hard</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="cz-field">
+              <label htmlFor="pb-stmt">Statement (include Java Main class note if applicable; never include starter code)</label>
+              <textarea id="pb-stmt" rows={4} className="cz-textarea" value={form.statement} onChange={(e) => setForm({ ...form, statement: e.target.value })} required />
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              <div className="cz-field">
+                <label htmlFor="pb-in">Input Format</label>
+                <textarea id="pb-in" rows={2} className="cz-textarea" value={form.input_format} onChange={(e) => setForm({ ...form, input_format: e.target.value })} required />
+              </div>
+              <div className="cz-field">
+                <label htmlFor="pb-out">Output Format</label>
+                <textarea id="pb-out" rows={2} className="cz-textarea" value={form.output_format} onChange={(e) => setForm({ ...form, output_format: e.target.value })} required />
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
+              <div className="cz-field">
+                <label htmlFor="pb-tl">Time Limit (ms)</label>
+                <input id="pb-tl" type="number" className="cz-input" value={form.time_limit_ms} onChange={(e) => setForm({ ...form, time_limit_ms: Number(e.target.value) })} />
+              </div>
+              <div className="cz-field">
+                <label htmlFor="pb-ml">Memory Limit (MB)</label>
+                <input id="pb-ml" type="number" className="cz-input" value={form.memory_limit_mb} onChange={(e) => setForm({ ...form, memory_limit_mb: Number(e.target.value) })} />
+              </div>
+              <div className="cz-field">
+                <label htmlFor="pb-chk">Checker</label>
+                <select id="pb-chk" className="cz-select" value={form.checker_mode} onChange={(e) => setForm({ ...form, checker_mode: e.target.value })}>
+                  <option value="exact">Exact whitespace</option>
+                  <option value="token">Token</option>
+                </select>
+              </div>
+              {user?.role === "admin" && (
+                <div className="cz-field">
+                  <label htmlFor="pb-vis">Visibility</label>
+                  <select id="pb-vis" className="cz-select" value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })}>
+                    <option value="public">Public</option>
+                    <option value="private">Private</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <strong>Public Sample Cases</strong>
+              {form.sample_cases.map((c, idx) => (
+                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 8 }}>
+                  <textarea rows={2} placeholder="Sample input" className="cz-textarea" value={c.input} onChange={(e) => {
+                    const next = [...form.sample_cases];
+                    next[idx] = { ...c, input: e.target.value };
+                    setForm({ ...form, sample_cases: next });
+                  }} />
+                  <textarea rows={2} placeholder="Sample output" className="cz-textarea" value={c.output} onChange={(e) => {
+                    const next = [...form.sample_cases];
+                    next[idx] = { ...c, output: e.target.value };
+                    setForm({ ...form, sample_cases: next });
+                  }} />
+                </div>
+              ))}
+              <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" style={{ marginTop: 8 }} onClick={() => setForm({ ...form, sample_cases: [...form.sample_cases, { input: "", output: "", explanation: "" }] })}>
+                + Add Sample
+              </button>
+            </div>
+
+            <div>
+              <strong>Private Hidden Grading Cases (restricted collection)</strong>
+              {form.hidden_cases.map((c, idx) => (
+                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 8 }}>
+                  <textarea rows={2} placeholder="Hidden input" className="cz-textarea" value={c.input} onChange={(e) => {
+                    const next = [...form.hidden_cases];
+                    next[idx] = { ...c, input: e.target.value };
+                    setForm({ ...form, hidden_cases: next });
+                  }} />
+                  <textarea rows={2} placeholder="Expected output" className="cz-textarea" value={c.output} onChange={(e) => {
+                    const next = [...form.hidden_cases];
+                    next[idx] = { ...c, output: e.target.value };
+                    setForm({ ...form, hidden_cases: next });
+                  }} />
+                </div>
+              ))}
+              <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" style={{ marginTop: 8 }} onClick={() => setForm({ ...form, hidden_cases: [...form.hidden_cases, { input: "", output: "" }] })}>
+                + Add Hidden Case
+              </button>
+            </div>
+
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button type="button" className="cz-btn cz-btn-secondary" onClick={() => setShowEditor(false)}>Cancel</button>
+              <button type="submit" className="cz-btn cz-btn-primary">Save Problem</button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      <section className="cz-card">
+        {items.length === 0 ? (
+          <div className="cz-empty">No problems in your bank yet. Click “New Problem” to create one.</div>
+        ) : (
+          <div className="cz-table-wrap">
+            <table className="cz-table">
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>Topic</th>
+                  <th>Difficulty</th>
+                  <th>Visibility</th>
+                  <th>Version</th>
+                  <th>Hidden Cases</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((p) => (
+                  <tr key={p.id}>
+                    <td><strong>{p.title}</strong></td>
+                    <td>{p.topic}</td>
+                    <td><span className={`cz-badge cz-badge-${p.difficulty}`}>{p.difficulty}</span></td>
+                    <td>{p.visibility}</td>
+                    <td>v{p.latest_version}</td>
+                    <td>{p.hidden_case_count}</td>
+                    <td><span className="cz-badge cz-badge-info">{p.status}</span></td>
+                    <td>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => startEdit(p.id)}>
+                          <Edit3 size={13} /> Edit
+                        </button>
+                        {p.status !== "published" && (
+                          <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => publish(p.id)}>
+                            <CheckCircle2 size={13} /> Publish
+                          </button>
+                        )}
+                        {p.status !== "archived" && (
+                          <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => archive(p.id)}>
+                            <Archive size={13} /> Archive
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
