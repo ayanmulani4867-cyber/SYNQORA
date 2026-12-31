@@ -360,19 +360,31 @@ def join_test_by_code(actor: dict[str, Any], payload: dict[str, Any]) -> tuple[d
         return {"error": "Verify your email address before joining a test."}, 403
 
     ip = get_client_ip()
-    ok_user, wait_u = check_rate_limit(f"join_u:{actor['_id']}", limit=15, window_seconds=300)
-    ok_ip, wait_i = check_rate_limit(f"join_ip:{ip}", limit=40, window_seconds=300)
-    if not (ok_user and ok_ip):
-        return {"error": f"Too many join attempts. Retry in {max(wait_u, wait_i)}s.", "code": "rate_limited"}, 429
+    r = get_redis()
+    u_key = redis_key("rl", f"join_u_bad:{actor['_id']}")
+    i_key = redis_key("rl", f"join_ip_bad:{ip}")
+    try:
+        if int(r.get(u_key) or 0) >= 10:
+            return {"error": f"Too many invalid join attempts. Retry in {max(1, int(r.ttl(u_key) or 300))}s.", "code": "rate_limited"}, 429
+        if int(r.get(i_key) or 0) >= 30:
+            return {"error": f"Too many invalid join attempts from this network. Retry in {max(1, int(r.ttl(i_key) or 300))}s.", "code": "rate_limited"}, 429
+    except Exception:
+        pass
+
+    def _record_invalid():
+        check_rate_limit(f"join_u_bad:{actor['_id']}", limit=10, window_seconds=300)
+        check_rate_limit(f"join_ip_bad:{ip}", limit=30, window_seconds=300)
 
     # Preserve leading zeros! Accept exact 6-digit string.
     code = str(payload.get("code") or "").strip()
     if not (len(code) == 6 and code.isdigit()):
+        _record_invalid()
         return {"error": "Enter the 6-digit test join code."}, 400
 
     db = get_db()
     test_doc = db.tests.find_one({"active_join_code": code})
     if not test_doc:
+        _record_invalid()
         return {"error": "Invalid, expired, or locked join code."}, 404
 
     now = utcnow()

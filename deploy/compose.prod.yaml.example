@@ -1,0 +1,68 @@
+# Production reference compose (keep secrets outside Git in host env file)
+# MongoDB and Redis remain private on an internal Docker network with authentication.
+services:
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    env_file: /etc/codezero/mongo.env
+    volumes:
+      - codezero_mongo_prod:/data/db
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok' | grep -q 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
+    env_file: /etc/codezero/redis.env
+    volumes:
+      - codezero_redis_prod:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 15s
+      timeout: 3s
+      retries: 6
+
+  api:
+    build: .
+    command: [".venv/bin/gunicorn", "-c", "deploy/gunicorn.conf.py", "backend.app:create_app()"]
+    restart: unless-stopped
+    env_file: /etc/codezero/app.env
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks:
+      - internal
+
+  worker:
+    build: .
+    command: [".venv/bin/python", "-m", "backend.worker"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file: /etc/codezero/app.env
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - internal
+
+networks:
+  internal:
+    internal: true
+
+volumes:
+  codezero_mongo_prod:
+  codezero_redis_prod:
