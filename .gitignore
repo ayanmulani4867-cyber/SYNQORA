@@ -1,0 +1,39 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Personal design screenshot (never commit)
+docs/dashboard-reference.png
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Node / Vite
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+.vite/
+
+# Local artifacts, logs, backups
+logs/
+*.log
+backups/
+*.archive
+*.rdb
+*.dump
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,118 @@
+/* CodeZero Design System Tokens — matching the selected blue-and-white dashboard */
+:root {
+  /* Brand & Accents */
+  --cz-primary: #0055ff;
+  --cz-primary-hover: #0044cc;
+  --cz-primary-active: #0039a8;
+  --cz-primary-soft: #eef4ff;
+  --cz-primary-tint: #dbeafe;
+
+  /* Surfaces */
+  --cz-canvas: #f8fafc;
+  --cz-surface: #ffffff;
+  --cz-surface-muted: #f1f5f9;
+  --cz-hero-start: #eef5ff;
+  --cz-hero-end: #dcebff;
+
+  /* Text */
+  --cz-text: #0f172a;
+  --cz-text-secondary: #475569;
+  --cz-text-muted: #64748b;
+  --cz-text-inverse: #ffffff;
+
+  /* Borders & Dividers */
+  --cz-border: #e2e8f0;
+  --cz-border-strong: #cbd5e1;
+
+  /* Semantic */
+  --cz-success: #15803d;
+  --cz-success-bg: #dcfce7;
+  --cz-success-dot: #22c55e;
+  --cz-warning: #b45309;
+  --cz-warning-bg: #fef3c7;
+  --cz-warning-dot: #f59e0b;
+  --cz-danger: #b91c1c;
+  --cz-danger-bg: #fee2e2;
+  --cz-danger-dot: #ef4444;
+  --cz-info: #1d4ed8;
+  --cz-info-bg: #dbeafe;
+
+  /* Layout */
+  --cz-sidebar-w: 224px;
+  --cz-topbar-h: 64px;
+  --cz-radius: 12px;
+  --cz-radius-sm: 8px;
+  --cz-radius-pill: 999px;
+
+  /* Shadows */
+  --cz-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
+  --cz-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --cz-shadow-lg: 0 10px 25px rgba(15, 23, 42, 0.1);
+
+  /* Typography */
+  --cz-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen,
+    Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+  --cz-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--cz-font-sans);
+  background-color: var(--cz-canvas);
+  color: var(--cz-text);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--cz-primary);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+/* Visible accessible focus ring everywhere */
+:focus-visible {
+  outline: 2px solid var(--cz-primary);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

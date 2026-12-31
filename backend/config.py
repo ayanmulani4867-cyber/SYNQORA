@@ -1,0 +1,114 @@
+"""Explicit configuration loader for CodeZero (reads root .env)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+ENV_FILE = ROOT_DIR / ".env"
+
+# Load root .env explicitly without overwriting already-exported env vars.
+if ENV_FILE.exists():
+    load_dotenv(dotenv_path=ENV_FILE, override=False)
+
+
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _as_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    app_env = os.environ.get("APP_ENV", "development").strip().lower()
+    is_testing = bool((overrides or {}).get("TESTING")) or app_env == "test"
+
+    default_db = (
+        os.environ.get("TEST_MONGO_DB", "codezero_test")
+        if is_testing
+        else os.environ.get("MONGO_DB", "codezero")
+    )
+    default_ns = (
+        os.environ.get("TEST_REDIS_NAMESPACE", "codezero_test")
+        if is_testing
+        else os.environ.get("REDIS_NAMESPACE", "codezero")
+    )
+
+    secret_key = os.environ.get("SECRET_KEY", "").strip()
+    if not secret_key:
+        if app_env == "production" and not is_testing:
+            raise RuntimeError("SECRET_KEY must be set in production.")
+        # Ephemeral fallback only for non-production environments without .env
+        secret_key = "dev-insecure-change-me-in-env"
+
+    cfg: dict[str, Any] = {
+        "APP_ENV": app_env,
+        "TESTING": is_testing,
+        "DEBUG": _as_bool(os.environ.get("FLASK_DEBUG"), False) and app_env != "production",
+        "SECRET_KEY": secret_key,
+        "PUBLIC_ORIGIN": os.environ.get("PUBLIC_ORIGIN", "http://localhost:5173").rstrip("/"),
+        "COOKIE_SECURE": _as_bool(
+            os.environ.get("COOKIE_SECURE"),
+            default=(app_env == "production"),
+        ),
+        "MONGO_URI": os.environ.get("MONGO_URI", "mongodb://127.0.0.1:27017"),
+        "MONGO_DB": default_db.strip(),
+        "TEST_MONGO_DB": os.environ.get("TEST_MONGO_DB", "codezero_test").strip(),
+        "REDIS_URL": os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
+        "REDIS_NAMESPACE": default_ns.strip(),
+        "TEST_REDIS_NAMESPACE": os.environ.get("TEST_REDIS_NAMESPACE", "codezero_test").strip(),
+        "SESSION_TTL_SECONDS": max(300, _as_int(os.environ.get("SESSION_TTL_SECONDS"), 28800)),
+        "SESSION_COOKIE_NAME": os.environ.get("SESSION_COOKIE_NAME", "cz_session"),
+        "CSRF_COOKIE_NAME": os.environ.get("CSRF_COOKIE_NAME", "cz_csrf"),
+        "HEALTHCHECK_TIMEOUT_MS": max(200, _as_int(os.environ.get("HEALTHCHECK_TIMEOUT_MS"), 1500)),
+        "MAX_SOURCE_BYTES": max(1024, _as_int(os.environ.get("MAX_SOURCE_BYTES"), 65536)),
+        "MAX_STDIN_BYTES": max(1024, _as_int(os.environ.get("MAX_STDIN_BYTES"), 65536)),
+        "ALLOW_LOCAL_SEED": _as_bool(os.environ.get("ALLOW_LOCAL_SEED"), False),
+        "SMTP_HOST": os.environ.get("SMTP_HOST", "").strip(),
+        "SMTP_PORT": _as_int(os.environ.get("SMTP_PORT"), 587),
+        "SMTP_USERNAME": os.environ.get("SMTP_USERNAME", "").strip(),
+        "SMTP_PASSWORD": os.environ.get("SMTP_PASSWORD", ""),
+        "SMTP_USE_TLS": _as_bool(os.environ.get("SMTP_USE_TLS"), True),
+        "SMTP_FROM": os.environ.get("SMTP_FROM", "noreply@codezero.local").strip(),
+        "RUNNER_URL": os.environ.get("RUNNER_URL", "").strip().rstrip("/"),
+        "RUNNER_TOKEN": os.environ.get("RUNNER_TOKEN", "").strip(),
+        "RUNNER_AUTH_HEADER": os.environ.get("RUNNER_AUTH_HEADER", "X-Auth-Token").strip(),
+        "RUNNER_TIMEOUT_SECONDS": max(1.0, _as_float(os.environ.get("RUNNER_TIMEOUT_SECONDS"), 10.0)),
+        "RUNNER_MAX_POLL_ATTEMPTS": max(1, _as_int(os.environ.get("RUNNER_MAX_POLL_ATTEMPTS"), 20)),
+        "RUNNER_POLL_INTERVAL_SECONDS": max(
+            0.05, _as_float(os.environ.get("RUNNER_POLL_INTERVAL_SECONDS"), 0.5)
+        ),
+        "WORKER_STREAM_NAME": os.environ.get("WORKER_STREAM_NAME", "codezero:jobs").strip(),
+        "WORKER_GROUP_NAME": os.environ.get("WORKER_GROUP_NAME", "codezero-workers").strip(),
+        "WORKER_CONSUMER_NAME": os.environ.get("WORKER_CONSUMER_NAME", "worker-1").strip(),
+        "WORKER_LEASE_SECONDS": max(10, _as_int(os.environ.get("WORKER_LEASE_SECONDS"), 60)),
+        "WORKER_MAX_RETRIES": max(1, _as_int(os.environ.get("WORKER_MAX_RETRIES"), 3)),
+        "MAX_CONTENT_LENGTH": 2 * 1024 * 1024,  # 2 MiB max request body
+        "JSON_SORT_KEYS": False,
+    }
+    if overrides:
+        cfg.update(overrides)
+        if overrides.get("TESTING") and "MONGO_DB" not in overrides:
+            cfg["MONGO_DB"] = cfg["TEST_MONGO_DB"]
+        if overrides.get("TESTING") and "REDIS_NAMESPACE" not in overrides:
+            cfg["REDIS_NAMESPACE"] = cfg["TEST_REDIS_NAMESPACE"]
+    return cfg
