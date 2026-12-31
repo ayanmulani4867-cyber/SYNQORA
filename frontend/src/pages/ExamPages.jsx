@@ -469,7 +469,9 @@ export function StrictExamPage() {
           <h1 style={{ fontSize: "1.2rem", fontWeight: 700 }}>{q.title}</h1>
           <p style={{ marginTop: 10, whiteSpace: "pre-wrap", fontSize: "0.9rem" }}>{q.statement}</p>
           <div className="cz-alert cz-alert-info" style={{ marginTop: 12 }}>
-            Java requirement: public class <code>Main</code>. Starts blank.
+            <div>
+              Java requirement: public class <code>Main</code>. Every question starts blank.
+            </div>
           </div>
           {(q.sample_cases || []).map((c, idx) => (
             <div key={idx} className="cz-sample-box" style={{ marginTop: 12 }}>

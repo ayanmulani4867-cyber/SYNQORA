@@ -352,7 +352,9 @@ function FacultyDashboard({ user }) {
 
       {isPending && (
         <div className="cz-alert cz-alert-warning" role="status">
-          Faculty approval status: <strong>{user.faculty_status || "pending"}</strong>. Teaching endpoints remain locked server-side until approved by an Admin.
+          <div>
+            Faculty approval status: <strong>{user.faculty_status || "pending"}</strong>. Teaching endpoints remain locked server-side until approved by an Admin.
+          </div>
         </div>
       )}
       {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}

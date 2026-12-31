@@ -314,7 +314,9 @@ export default function PracticeWorkspace() {
           <p style={{ whiteSpace: "pre-wrap", fontSize: "0.92rem", color: "var(--cz-text)" }}>{problem.statement}</p>
 
           <div className="cz-alert cz-alert-info" style={{ marginTop: 14 }}>
-            <strong>Java requirement:</strong> Name your public entry class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank.
+            <div>
+              <strong>Java requirement:</strong> Name your public entry class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank.
+            </div>
           </div>
 
           <h2 style={{ fontSize: "0.92rem", fontWeight: 700, marginTop: 18 }}>Input Format</h2>
