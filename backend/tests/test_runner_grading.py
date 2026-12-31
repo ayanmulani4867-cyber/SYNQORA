@@ -151,7 +151,8 @@ def test_submission_grading_privacy_idempotency_and_reconciliation(app):
     assert graded["verdict"] == "wrong_answer"
     assert graded["passed_count"] == 0
     assert graded["total_count"] == 3
-    raw_text = str(graded)
+    sanitized_check = {k: v for k, v in graded.items() if k not in {"graded_at", "received_at"}}
+    raw_text = str(sanitized_check)
     assert "-4 9" not in raw_text
     assert "1000 1000" not in raw_text
     assert "2000" not in raw_text

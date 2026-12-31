@@ -140,8 +140,10 @@ def ensure_indexes(db: Database) -> None:
         name="uq_test_attempt_num",
     )
     db.test_attempts.create_index(
-        [("test_id", ASCENDING), ("user_id", ASCENDING), ("is_current", ASCENDING)],
-        name="idx_test_attempt_current",
+        [("test_id", ASCENDING), ("user_id", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"is_current": True},
+        name="uq_test_attempt_current",
     )
     db.test_attempts.create_index(
         [("state", ASCENDING), ("deadline_at", ASCENDING)], name="idx_test_attempts_state_deadline"

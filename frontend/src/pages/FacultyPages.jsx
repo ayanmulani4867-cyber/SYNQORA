@@ -126,7 +126,7 @@ export function CreateTestPage() {
           <label htmlFor="ct-desc">Instructions</label>
           <textarea id="ct-desc" rows={2} className="cz-textarea" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 12 }}>
           <div className="cz-field">
             <label htmlFor="ct-dur">Duration (min)</label>
             <input id="ct-dur" type="number" min={1} max={360} className="cz-input" value={form.duration_minutes} onChange={(e) => setForm({ ...form, duration_minutes: Number(e.target.value) })} />
