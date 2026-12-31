@@ -1,0 +1,434 @@
+"""Practice runs and hidden-case submission orchestration + worker job execution."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from flask import current_app
+from pymongo.errors import DuplicateKeyError
+
+from backend.extensions import get_db, get_redis
+from backend.security import check_rate_limit, iso_utc, parse_object_id, utcnow
+from backend.services.grading_service import grade_against_cases
+from backend.services.problem_service import SUPPORTED_LANGUAGES
+from backend.services.queue_service import claim_job_lease, enqueue_job, mark_job_done, mark_job_retry_or_fail
+from backend.services.runner_adapter import RunnerAdapter, RunnerLanguageError, RunnerUnavailableError, build_runner_from_config
+
+
+def _get_runner() -> RunnerAdapter:
+    custom = current_app.extensions.get("runner_adapter")
+    if custom is not None:
+        return custom
+    return build_runner_from_config(current_app.config)
+
+
+def serialize_run(doc: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(doc["_id"]),
+        "problem_id": str(doc["problem_id"]) if doc.get("problem_id") else None,
+        "language": doc["language"],
+        "status": doc["status"],
+        "outcome": doc.get("outcome"),
+        "stdout": doc.get("stdout", ""),
+        "stderr": doc.get("stderr", ""),
+        "compile_output": doc.get("compile_output", ""),
+        "message": doc.get("message", ""),
+        "runtime_ms": doc.get("runtime_ms"),
+        "memory_kb": doc.get("memory_kb"),
+        "created_at": iso_utc(doc.get("created_at")),
+        "completed_at": iso_utc(doc.get("completed_at")),
+    }
+
+
+def serialize_submission(doc: dict[str, Any], include_source: bool = True) -> dict[str, Any]:
+    """Serialize submission strictly excluding hidden inputs/outputs/stdout/diagnostics."""
+    payload = {
+        "id": str(doc["_id"]),
+        "problem_id": str(doc["problem_id"]),
+        "problem_version_id": str(doc["problem_version_id"]) if doc.get("problem_version_id") else None,
+        "version_number": doc.get("version_number"),
+        "scope": doc.get("scope", "practice"),
+        "test_id": str(doc["test_id"]) if doc.get("test_id") else None,
+        "language": doc["language"],
+        "status": doc["status"],
+        "verdict": doc.get("verdict"),
+        "passed_count": int(doc.get("passed_count", 0)),
+        "total_count": int(doc.get("total_count", 0)),
+        "case_outcomes": [
+            {
+                "case_index": c["case_index"],
+                "verdict": c["verdict"],
+                "runtime_ms": c.get("runtime_ms"),
+                "memory_kb": c.get("memory_kb"),
+            }
+            for c in doc.get("case_outcomes", [])
+        ],
+        "compile_error_summary": doc.get("error_summary", "") if doc.get("verdict") == "compile_error" else "",
+        "infra_error": bool(doc.get("infra_error", False)),
+        "received_at": iso_utc(doc.get("received_at") or doc.get("created_at")),
+        "graded_at": iso_utc(doc.get("graded_at")),
+    }
+    if include_source:
+        payload["source"] = doc.get("source", "")
+    return payload
+
+
+def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    runner = _get_runner()
+    if not runner.is_configured:
+        return (
+            {
+                "error": "Code execution runner is unavailable. Configure RUNNER_URL in backend .env to enable runs.",
+                "code": "runner_unavailable",
+            },
+            503,
+        )
+
+    allowed, retry_after = check_rate_limit(f"run:{user['_id']}", limit=20, window_seconds=60)
+    if not allowed:
+        return {"error": f"Rate limit exceeded. Retry in {retry_after}s.", "code": "rate_limited"}, 429
+
+    language = str(payload.get("language") or "").strip().lower()
+    if language not in SUPPORTED_LANGUAGES:
+        return {"error": "Unsupported language."}, 400
+
+    source = payload.get("source")
+    stdin = str(payload.get("stdin") or "")
+    if not isinstance(source, str) or not source.strip():
+        return {"error": "Source code cannot be empty."}, 400
+
+    max_src = int(current_app.config.get("MAX_SOURCE_BYTES", 65536))
+    max_in = int(current_app.config.get("MAX_STDIN_BYTES", 65536))
+    if len(source.encode("utf-8")) > max_src:
+        return {"error": "Source code exceeds maximum allowed size."}, 413
+    if len(stdin.encode("utf-8")) > max_in:
+        return {"error": "Custom input exceeds maximum allowed size."}, 413
+
+    problem_oid = parse_object_id(payload.get("problem_id")) if payload.get("problem_id") else None
+    time_limit_ms = 2000
+    memory_limit_mb = 128
+    db = get_db()
+    if problem_oid is not None:
+        prob = db.problems.find_one({"_id": problem_oid})
+        if not prob:
+            return {"error": "Problem not found."}, 404
+        is_public = prob.get("visibility") == "public" and prob.get("status") == "published"
+        is_owner = prob.get("owner_id") == user["_id"] or user.get("role") == "admin"
+        if not is_public and not is_owner:
+            return {"error": "Problem not found."}, 404
+        time_limit_ms = int(prob.get("time_limit_ms", 2000))
+        memory_limit_mb = int(prob.get("memory_limit_mb", 128))
+
+    job_key = f"run:{uuid.uuid4().hex}"
+    now = utcnow()
+    run_doc = {
+        "job_key": job_key,
+        "user_id": user["_id"],
+        "problem_id": problem_oid,
+        "language": language,
+        "source": source,
+        "stdin": stdin,
+        "time_limit_ms": time_limit_ms,
+        "memory_limit_mb": memory_limit_mb,
+        "status": "queued",
+        "outcome": None,
+        "stdout": "",
+        "stderr": "",
+        "compile_output": "",
+        "message": "",
+        "runtime_ms": None,
+        "memory_kb": None,
+        "created_at": now,
+        "completed_at": None,
+    }
+    res = db.runs.insert_one(run_doc)
+    run_doc["_id"] = res.inserted_id
+
+    enqueue_job(
+        db=db,
+        redis_client=get_redis(),
+        namespace=current_app.config["REDIS_NAMESPACE"],
+        stream_name=current_app.config["WORKER_STREAM_NAME"],
+        job_key=job_key,
+        kind="practice_run",
+        ref_id=str(run_doc["_id"]),
+        max_retries=int(current_app.config.get("WORKER_MAX_RETRIES", 3)),
+    )
+    return {"run": serialize_run(run_doc), "job_id": str(run_doc["_id"])}, 202
+
+
+def get_run(user: dict[str, Any], run_id: str) -> tuple[dict[str, Any], int]:
+    oid = parse_object_id(run_id)
+    if oid is None:
+        return {"error": "Run not found."}, 404
+    db = get_db()
+    doc = db.runs.find_one({"_id": oid})
+    if not doc:
+        return {"error": "Run not found."}, 404
+    if doc["user_id"] != user["_id"] and user.get("role") != "admin":
+        return {"error": "Forbidden."}, 403
+    return {"run": serialize_run(doc)}, 200
+
+
+def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    runner = _get_runner()
+    if not runner.is_configured:
+        return (
+            {
+                "error": "Code execution runner is unavailable. Configure RUNNER_URL in backend .env to enable grading.",
+                "code": "runner_unavailable",
+            },
+            503,
+        )
+
+    allowed, retry_after = check_rate_limit(f"submit:{user['_id']}", limit=15, window_seconds=60)
+    if not allowed:
+        return {"error": f"Rate limit exceeded. Retry in {retry_after}s.", "code": "rate_limited"}, 429
+
+    client_request_id = str(payload.get("client_request_id") or "").strip()[:80]
+    if not client_request_id:
+        client_request_id = uuid.uuid4().hex
+
+    db = get_db()
+    existing = db.submissions.find_one({"user_id": user["_id"], "client_request_id": client_request_id})
+    if existing:
+        return {"submission": serialize_submission(existing), "duplicate": True}, 200
+
+    problem_oid = parse_object_id(payload.get("problem_id"))
+    if problem_oid is None:
+        return {"error": "Invalid problem_id."}, 400
+    prob = db.problems.find_one({"_id": problem_oid})
+    if not prob:
+        return {"error": "Problem not found."}, 404
+    is_public = prob.get("visibility") == "public" and prob.get("status") == "published"
+    is_owner = prob.get("owner_id") == user["_id"] or user.get("role") == "admin"
+    if not is_public and not is_owner:
+        return {"error": "Problem not found."}, 404
+
+    language = str(payload.get("language") or "").strip().lower()
+    if language not in prob.get("allowed_languages", list(SUPPORTED_LANGUAGES)):
+        return {"error": f"Language '{language}' is not allowed for this problem."}, 400
+
+    source = payload.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return {"error": "Source code cannot be empty."}, 400
+    max_src = int(current_app.config.get("MAX_SOURCE_BYTES", 65536))
+    if len(source.encode("utf-8")) > max_src:
+        return {"error": "Source code exceeds maximum allowed size."}, 413
+
+    version_doc = db.problem_versions.find_one(
+        {"problem_id": problem_oid, "version_number": int(prob.get("latest_version", 1))}
+    )
+    if not version_doc:
+        return {"error": "Problem version unavailable."}, 400
+
+    now = utcnow()
+    job_key = f"sub:{user['_id']}:{client_request_id}"
+    sub_doc = {
+        "user_id": user["_id"],
+        "client_request_id": client_request_id,
+        "job_key": job_key,
+        "scope": "practice",
+        "test_id": None,
+        "attempt_id": None,
+        "problem_id": problem_oid,
+        "problem_version_id": version_doc["_id"],
+        "version_number": version_doc["version_number"],
+        "language": language,
+        "source": source,
+        "status": "queued",
+        "verdict": None,
+        "passed_count": 0,
+        "total_count": int(version_doc.get("hidden_case_count", 0)),
+        "case_outcomes": [],
+        "error_summary": "",
+        "infra_error": False,
+        "received_at": now,
+        "created_at": now,
+        "graded_at": None,
+    }
+    try:
+        res = db.submissions.insert_one(sub_doc)
+        sub_doc["_id"] = res.inserted_id
+    except DuplicateKeyError:
+        existing = db.submissions.find_one({"user_id": user["_id"], "client_request_id": client_request_id})
+        if existing:
+            return {"submission": serialize_submission(existing), "duplicate": True}, 200
+        raise
+
+    enqueue_job(
+        db=db,
+        redis_client=get_redis(),
+        namespace=current_app.config["REDIS_NAMESPACE"],
+        stream_name=current_app.config["WORKER_STREAM_NAME"],
+        job_key=job_key,
+        kind="submission",
+        ref_id=str(sub_doc["_id"]),
+        max_retries=int(current_app.config.get("WORKER_MAX_RETRIES", 3)),
+    )
+    return {"submission": serialize_submission(sub_doc), "job_id": str(sub_doc["_id"])}, 202
+
+
+def get_submission(user: dict[str, Any], submission_id: str) -> tuple[dict[str, Any], int]:
+    oid = parse_object_id(submission_id)
+    if oid is None:
+        return {"error": "Submission not found."}, 404
+    db = get_db()
+    doc = db.submissions.find_one({"_id": oid})
+    if not doc:
+        return {"error": "Submission not found."}, 404
+    if doc["user_id"] != user["_id"] and user.get("role") != "admin":
+        # Allow faculty owner of test to inspect exam submission via report endpoint; not general endpoint.
+        return {"error": "Forbidden."}, 403
+    return {"submission": serialize_submission(doc)}, 200
+
+
+def list_user_submissions(user: dict[str, Any], problem_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+    db = get_db()
+    query: dict[str, Any] = {"user_id": user["_id"], "scope": "practice"}
+    if problem_id:
+        oid = parse_object_id(problem_id)
+        if oid:
+            query["problem_id"] = oid
+    docs = db.submissions.find(query).sort("received_at", -1).limit(min(100, max(1, limit)))
+    return [serialize_submission(d, include_source=False) for d in docs]
+
+
+def process_grading_job(db, job_key: str, worker_name: str, lease_seconds: int = 60, runner: RunnerAdapter | None = None) -> str:
+    """Claim and execute a queued practice run or hidden-case submission job."""
+    job = claim_job_lease(db, job_key, worker_name, lease_seconds=lease_seconds)
+    if not job:
+        return "skipped"
+
+    if runner is None:
+        runner = _get_runner()
+
+    kind = job["kind"]
+    ref_oid = parse_object_id(job["ref_id"])
+    now = utcnow()
+
+    if kind == "practice_run":
+        run_doc = db.runs.find_one({"_id": ref_oid})
+        if not run_doc:
+            mark_job_done(db, job_key)
+            return "missing"
+        db.runs.update_one({"_id": ref_oid}, {"$set": {"status": "running"}})
+        try:
+            res = runner.execute(
+                language=run_doc["language"],
+                source_code=run_doc["source"],
+                stdin=run_doc.get("stdin", ""),
+                time_limit_ms=int(run_doc.get("time_limit_ms", 2000)),
+                memory_limit_mb=int(run_doc.get("memory_limit_mb", 128)),
+            )
+            db.runs.update_one(
+                {"_id": ref_oid},
+                {
+                    "$set": {
+                        "status": "completed",
+                        "outcome": res["outcome"],
+                        "stdout": res["stdout"],
+                        "stderr": res["stderr"],
+                        "compile_output": res["compile_output"],
+                        "message": res["message"],
+                        "runtime_ms": res["runtime_ms"],
+                        "memory_kb": res["memory_kb"],
+                        "completed_at": utcnow(),
+                    }
+                },
+            )
+            mark_job_done(db, job_key)
+            return "done"
+        except (RunnerUnavailableError, RunnerLanguageError) as exc:
+            outcome = mark_job_retry_or_fail(db, job, str(exc))
+            if outcome == "failed":
+                db.runs.update_one(
+                    {"_id": ref_oid},
+                    {
+                        "$set": {
+                            "status": "failed",
+                            "outcome": "infra_error",
+                            "message": str(exc),
+                            "completed_at": utcnow(),
+                        }
+                    },
+                )
+            return outcome
+
+    elif kind == "submission":
+        sub_doc = db.submissions.find_one({"_id": ref_oid})
+        if not sub_doc:
+            mark_job_done(db, job_key)
+            return "missing"
+        db.submissions.update_one({"_id": ref_oid}, {"$set": {"status": "grading"}})
+
+        version_doc = db.problem_versions.find_one({"_id": sub_doc["problem_version_id"]})
+        if not version_doc:
+            db.submissions.update_one(
+                {"_id": ref_oid},
+                {"$set": {"status": "failed", "verdict": "infra_error", "infra_error": True, "graded_at": now}},
+            )
+            mark_job_done(db, job_key)
+            return "failed"
+
+        hidden_cases = list(
+            db.problem_hidden_cases.find(
+                {
+                    "problem_id": sub_doc["problem_id"],
+                    "version_number": version_doc["version_number"],
+                }
+            ).sort("case_index", 1)
+        )
+        graded = grade_against_cases(
+            runner=runner,
+            language=sub_doc["language"],
+            source_code=sub_doc["source"],
+            hidden_cases=hidden_cases,
+            time_limit_ms=int(version_doc.get("time_limit_ms", 1000)),
+            memory_limit_mb=int(version_doc.get("memory_limit_mb", 128)),
+            checker_mode=version_doc.get("checker_mode", "exact"),
+        )
+        if graded["infra_error"]:
+            action = mark_job_retry_or_fail(db, job, graded["error_summary"] or "runner_error")
+            if action == "retry":
+                db.submissions.update_one({"_id": ref_oid}, {"$set": {"status": "queued"}})
+                return "retry"
+            # Do not count infrastructure fault as a wrong answer.
+            db.submissions.update_one(
+                {"_id": ref_oid},
+                {
+                    "$set": {
+                        "status": "infra_error",
+                        "verdict": "infra_error",
+                        "passed_count": graded["passed_count"],
+                        "total_count": graded["total_count"],
+                        "case_outcomes": graded["case_outcomes"],
+                        "error_summary": graded["error_summary"],
+                        "infra_error": True,
+                        "graded_at": utcnow(),
+                    }
+                },
+            )
+            return "failed"
+
+        db.submissions.update_one(
+            {"_id": ref_oid},
+            {
+                "$set": {
+                    "status": "graded",
+                    "verdict": graded["verdict"],
+                    "passed_count": graded["passed_count"],
+                    "total_count": graded["total_count"],
+                    "case_outcomes": graded["case_outcomes"],
+                    "error_summary": graded["error_summary"],
+                    "infra_error": False,
+                    "graded_at": utcnow(),
+                }
+            },
+        )
+        mark_job_done(db, job_key)
+        return "done"
+
+    mark_job_done(db, job_key)
+    return "ignored"

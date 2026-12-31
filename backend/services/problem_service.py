@@ -1,0 +1,599 @@
+"""Problem bank service with immutable versions and restricted hidden cases.
+
+Never stores or returns starter code. Public responses explicitly allowlist fields.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from bson import ObjectId
+from flask import current_app
+from pymongo.errors import DuplicateKeyError
+
+from backend.extensions import get_db
+from backend.security import is_approved_faculty_or_admin, iso_utc, parse_object_id, utcnow
+from backend.services.audit_service import log_audit
+
+SUPPORTED_LANGUAGES = ("c", "cpp", "java", "python")
+DIFFICULTIES = ("easy", "medium", "hard")
+VISIBILITIES = ("public", "private")
+STATUSES = ("draft", "published", "archived")
+CHECKER_MODES = ("exact", "token")
+
+
+def _slugify(text: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", (text or "").strip().lower()).strip("-")
+    return s[:80] or "problem"
+
+
+def _validate_cases(cases: Any, label: str, allow_empty: bool = False) -> tuple[list[dict[str, str]], str | None]:
+    if not isinstance(cases, list):
+        return [], f"{label} must be a list."
+    if not allow_empty and len(cases) == 0:
+        return [], f"At least one {label.lower()} item is required."
+    cleaned: list[dict[str, str]] = []
+    for idx, item in enumerate(cases):
+        if not isinstance(item, dict):
+            return [], f"{label} #{idx + 1} must be an object."
+        inp = str(item.get("input", ""))
+        out = str(item.get("output", ""))
+        if out == "":
+            return [], f"{label} #{idx + 1} expected output cannot be empty."
+        entry = {"input": inp, "output": out}
+        if item.get("explanation"):
+            entry["explanation"] = str(item["explanation"]).strip()[:500]
+        cleaned.append(entry)
+    return cleaned, None
+
+
+def _validate_problem_payload(payload: dict[str, Any], require_hidden: bool = False) -> tuple[dict[str, Any] | None, list[dict[str, str]], str | None]:
+    # Never allow starter_code to be persisted.
+    if "starter_code" in payload or "starterCode" in payload or "template" in payload:
+        return None, [], "Starter code is forbidden by CodeZero policy. Every answer starts blank."
+
+    title = str(payload.get("title") or "").strip()[:140]
+    if len(title) < 3:
+        return None, [], "Title must be at least 3 characters."
+
+    topic = str(payload.get("topic") or "").strip()[:80]
+    if not topic:
+        return None, [], "Topic is required."
+
+    difficulty = str(payload.get("difficulty") or "easy").strip().lower()
+    if difficulty not in DIFFICULTIES:
+        return None, [], "Difficulty must be easy, medium, or hard."
+
+    statement = str(payload.get("statement") or "").strip()
+    if len(statement) < 10:
+        return None, [], "Problem statement must be at least 10 characters."
+
+    input_format = str(payload.get("input_format") or "").strip()
+    output_format = str(payload.get("output_format") or "").strip()
+    constraints = str(payload.get("constraints") or "").strip()
+    if not input_format or not output_format:
+        return None, [], "Input format and output format are required."
+
+    allowed_languages = payload.get("allowed_languages") or list(SUPPORTED_LANGUAGES)
+    if not isinstance(allowed_languages, list) or not allowed_languages:
+        return None, [], "Select at least one allowed language."
+    allowed_clean = [str(l).strip().lower() for l in allowed_languages if str(l).strip().lower() in SUPPORTED_LANGUAGES]
+    if not allowed_clean:
+        return None, [], "Allowed languages must come from c, cpp, java, python."
+    allowed_clean = list(dict.fromkeys(allowed_clean))
+
+    try:
+        time_limit_ms = int(payload.get("time_limit_ms", 1000))
+        memory_limit_mb = int(payload.get("memory_limit_mb", 128))
+    except (TypeError, ValueError):
+        return None, [], "Resource limits must be valid integers."
+
+    if not (100 <= time_limit_ms <= 10000):
+        return None, [], "Time limit must be between 100 ms and 10000 ms."
+    if not (16 <= memory_limit_mb <= 1024):
+        return None, [], "Memory limit must be between 16 MB and 1024 MB."
+
+    checker_mode = str(payload.get("checker_mode") or "exact").strip().lower()
+    if checker_mode not in CHECKER_MODES:
+        return None, [], "Checker mode must be exact or token."
+
+    sample_cases, err = _validate_cases(payload.get("sample_cases", []), "Sample case", allow_empty=False)
+    if err:
+        return None, [], err
+
+    hidden_cases, err = _validate_cases(
+        payload.get("hidden_cases", []), "Hidden test case", allow_empty=not require_hidden
+    )
+    if err:
+        return None, [], err
+
+    visibility = str(payload.get("visibility") or "private").strip().lower()
+    if visibility not in VISIBILITIES:
+        visibility = "private"
+
+    data = {
+        "title": title,
+        "slug": _slugify(title),
+        "topic": topic,
+        "difficulty": difficulty,
+        "statement": statement,
+        "input_format": input_format,
+        "output_format": output_format,
+        "constraints": constraints,
+        "allowed_languages": allowed_clean,
+        "time_limit_ms": time_limit_ms,
+        "memory_limit_mb": memory_limit_mb,
+        "checker_mode": checker_mode,
+        "sample_cases": sample_cases,
+        "visibility": visibility,
+    }
+    return data, hidden_cases, None
+
+
+def serialize_public_problem(doc: dict[str, Any], include_owner_meta: bool = False, solved: bool = False) -> dict[str, Any]:
+    """Explicit public field allowlist — NEVER exposes hidden cases or private answers."""
+    result = {
+        "id": str(doc["_id"]),
+        "title": doc["title"],
+        "slug": doc.get("slug", ""),
+        "topic": doc["topic"],
+        "difficulty": doc["difficulty"],
+        "statement": doc["statement"],
+        "input_format": doc["input_format"],
+        "output_format": doc["output_format"],
+        "constraints": doc.get("constraints", ""),
+        "allowed_languages": doc.get("allowed_languages", list(SUPPORTED_LANGUAGES)),
+        "time_limit_ms": doc.get("time_limit_ms", 1000),
+        "memory_limit_mb": doc.get("memory_limit_mb", 128),
+        "checker_mode": doc.get("checker_mode", "exact"),
+        "sample_cases": [
+            {
+                "input": c.get("input", ""),
+                "output": c.get("output", ""),
+                "explanation": c.get("explanation", ""),
+            }
+            for c in doc.get("sample_cases", [])
+        ],
+        "visibility": doc.get("visibility", "private"),
+        "status": doc.get("status", "draft"),
+        "latest_version": int(doc.get("latest_version", 1)),
+        "hidden_case_count": int(doc.get("hidden_case_count", 0)),
+        "solved": bool(solved),
+        "updated_at": iso_utc(doc.get("updated_at")),
+        "created_at": iso_utc(doc.get("created_at")),
+    }
+    if include_owner_meta:
+        result["owner_id"] = str(doc.get("owner_id", ""))
+    return result
+
+
+def _write_immutable_version(db, problem_doc: dict[str, Any], hidden_cases: list[dict[str, str]], actor_id: ObjectId) -> dict[str, Any]:
+    version_number = int(problem_doc.get("latest_version", 0)) + 1
+    now = utcnow()
+    version_doc = {
+        "problem_id": problem_doc["_id"],
+        "version_number": version_number,
+        "title": problem_doc["title"],
+        "topic": problem_doc["topic"],
+        "difficulty": problem_doc["difficulty"],
+        "statement": problem_doc["statement"],
+        "input_format": problem_doc["input_format"],
+        "output_format": problem_doc["output_format"],
+        "constraints": problem_doc.get("constraints", ""),
+        "allowed_languages": problem_doc["allowed_languages"],
+        "time_limit_ms": problem_doc["time_limit_ms"],
+        "memory_limit_mb": problem_doc["memory_limit_mb"],
+        "checker_mode": problem_doc.get("checker_mode", "exact"),
+        "sample_cases": problem_doc["sample_cases"],
+        "hidden_case_count": len(hidden_cases),
+        "created_by": str(actor_id),
+        "created_at": now,
+    }
+    res = db.problem_versions.insert_one(version_doc)
+    version_doc["_id"] = res.inserted_id
+
+    if hidden_cases:
+        hidden_docs = [
+            {
+                "problem_id": problem_doc["_id"],
+                "version_id": version_doc["_id"],
+                "version_number": version_number,
+                "case_index": idx,
+                "input": c["input"],
+                "expected_output": c["output"],
+                "created_at": now,
+            }
+            for idx, c in enumerate(hidden_cases)
+        ]
+        db.problem_hidden_cases.insert_many(hidden_docs)
+
+    db.problems.update_one(
+        {"_id": problem_doc["_id"]},
+        {
+            "$set": {
+                "latest_version": version_number,
+                "latest_version_id": version_doc["_id"],
+                "hidden_case_count": len(hidden_cases),
+                "updated_at": now,
+            }
+        },
+    )
+    return version_doc
+
+
+def create_problem(actor: dict[str, Any], payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    if not is_approved_faculty_or_admin(actor):
+        return {"error": "Only admins and approved faculty may create problems."}, 403
+
+    data, hidden_cases, err = _validate_problem_payload(payload, require_hidden=False)
+    if err:
+        return {"error": err}, 400
+
+    # Faculty can only create private problems; admin can create public or private.
+    if actor["role"] != "admin":
+        data["visibility"] = "private"
+
+    client_form_id = str(payload.get("client_form_id") or "").strip()[:80] or None
+    now = utcnow()
+    db = get_db()
+
+    problem_doc = {
+        **data,
+        "owner_id": actor["_id"],
+        "status": "draft",
+        "latest_version": 0,
+        "hidden_case_count": len(hidden_cases),
+        "client_form_id": client_form_id,
+        "created_at": now,
+        "updated_at": now,
+    }
+    try:
+        res = db.problems.insert_one(problem_doc)
+        problem_doc["_id"] = res.inserted_id
+    except DuplicateKeyError:
+        existing = db.problems.find_one({"owner_id": actor["_id"], "client_form_id": client_form_id})
+        if existing:
+            return {"problem": serialize_public_problem(existing, include_owner_meta=True), "duplicate": True}, 200
+        return {"error": "Duplicate problem submission."}, 409
+
+    version_doc = _write_immutable_version(db, problem_doc, hidden_cases, actor["_id"])
+    problem_doc["latest_version"] = version_doc["version_number"]
+    problem_doc["latest_version_id"] = version_doc["_id"]
+
+    log_audit(
+        db,
+        actor["_id"],
+        "problem.created",
+        "problem",
+        problem_doc["_id"],
+        {"visibility": problem_doc["visibility"], "version": version_doc["version_number"]},
+        actor_role=actor["role"],
+    )
+    return {"problem": serialize_public_problem(problem_doc, include_owner_meta=True)}, 201
+
+
+def _can_edit_problem(actor: dict[str, Any] | None, doc: dict[str, Any]) -> bool:
+    if not actor:
+        return False
+    if actor.get("role") == "admin":
+        return True
+    if actor.get("role") == "faculty" and actor.get("faculty_status") == "approved":
+        return doc.get("owner_id") == actor["_id"]
+    return False
+
+
+def update_problem(actor: dict[str, Any], problem_id: str, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    oid = parse_object_id(problem_id)
+    if oid is None:
+        return {"error": "Invalid problem ID."}, 400
+    db = get_db()
+    existing = db.problems.find_one({"_id": oid})
+    if not existing:
+        return {"error": "Problem not found."}, 404
+    if not _can_edit_problem(actor, existing):
+        return {"error": "You do not have permission to edit this problem."}, 403
+
+    merged = {
+        "title": payload.get("title", existing["title"]),
+        "topic": payload.get("topic", existing["topic"]),
+        "difficulty": payload.get("difficulty", existing["difficulty"]),
+        "statement": payload.get("statement", existing["statement"]),
+        "input_format": payload.get("input_format", existing["input_format"]),
+        "output_format": payload.get("output_format", existing["output_format"]),
+        "constraints": payload.get("constraints", existing.get("constraints", "")),
+        "allowed_languages": payload.get("allowed_languages", existing["allowed_languages"]),
+        "time_limit_ms": payload.get("time_limit_ms", existing["time_limit_ms"]),
+        "memory_limit_mb": payload.get("memory_limit_mb", existing["memory_limit_mb"]),
+        "checker_mode": payload.get("checker_mode", existing.get("checker_mode", "exact")),
+        "sample_cases": payload.get("sample_cases", existing["sample_cases"]),
+        "visibility": payload.get("visibility", existing["visibility"]),
+        "hidden_cases": payload.get("hidden_cases"),
+    }
+    if "starter_code" in payload or "starterCode" in payload or "template" in payload:
+        return {"error": "Starter code is forbidden by CodeZero policy."}, 400
+
+    # Preserve existing hidden cases for the new immutable version if omitted.
+    if merged["hidden_cases"] is None:
+        prev_hidden = list(
+            db.problem_hidden_cases.find(
+                {"problem_id": oid, "version_number": int(existing.get("latest_version", 1))}
+            ).sort("case_index", 1)
+        )
+        merged["hidden_cases"] = [
+            {"input": h["input"], "output": h["expected_output"]} for h in prev_hidden
+        ]
+
+    data, hidden_cases, err = _validate_problem_payload(merged, require_hidden=False)
+    if err:
+        return {"error": err}, 400
+
+    if actor["role"] != "admin":
+        data["visibility"] = "private"
+
+    now = utcnow()
+    db.problems.update_one({"_id": oid}, {"$set": {**data, "updated_at": now}})
+    updated = db.problems.find_one({"_id": oid})
+    version_doc = _write_immutable_version(db, updated, hidden_cases, actor["_id"])
+    updated = db.problems.find_one({"_id": oid})
+
+    log_audit(
+        db,
+        actor["_id"],
+        "problem.updated",
+        "problem",
+        oid,
+        {"version": version_doc["version_number"]},
+        actor_role=actor["role"],
+    )
+    return {"problem": serialize_public_problem(updated, include_owner_meta=True)}, 200
+
+
+def publish_problem(actor: dict[str, Any], problem_id: str) -> tuple[dict[str, Any], int]:
+    oid = parse_object_id(problem_id)
+    if oid is None:
+        return {"error": "Invalid problem ID."}, 400
+    db = get_db()
+    doc = db.problems.find_one({"_id": oid})
+    if not doc:
+        return {"error": "Problem not found."}, 404
+    if not _can_edit_problem(actor, doc):
+        return {"error": "Forbidden."}, 403
+    if int(doc.get("hidden_case_count", 0)) < 1:
+        return {"error": "Add at least one hidden test case before publishing."}, 400
+
+    db.problems.update_one(
+        {"_id": oid},
+        {"$set": {"status": "published", "updated_at": utcnow()}},
+    )
+    updated = db.problems.find_one({"_id": oid})
+    log_audit(db, actor["_id"], "problem.published", "problem", oid, {"visibility": updated["visibility"]}, actor_role=actor["role"])
+    return {"problem": serialize_public_problem(updated, include_owner_meta=True)}, 200
+
+
+def archive_problem(actor: dict[str, Any], problem_id: str) -> tuple[dict[str, Any], int]:
+    oid = parse_object_id(problem_id)
+    if oid is None:
+        return {"error": "Invalid problem ID."}, 400
+    db = get_db()
+    doc = db.problems.find_one({"_id": oid})
+    if not doc:
+        return {"error": "Problem not found."}, 404
+    if not _can_edit_problem(actor, doc):
+        return {"error": "Forbidden."}, 403
+
+    db.problems.update_one(
+        {"_id": oid},
+        {"$set": {"status": "archived", "updated_at": utcnow()}},
+    )
+    updated = db.problems.find_one({"_id": oid})
+    log_audit(db, actor["_id"], "problem.archived", "problem", oid, {}, actor_role=actor["role"])
+    return {"problem": serialize_public_problem(updated, include_owner_meta=True)}, 200
+
+
+def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[str, Any]:
+    db = get_db()
+    scope = str(args.get("scope") or "public").strip().lower()
+    topic = str(args.get("topic") or "").strip()
+    difficulty = str(args.get("difficulty") or "").strip().lower()
+    search = str(args.get("q") or "").strip()
+    solved_filter = str(args.get("solved") or "").strip().lower()
+    status_filter = str(args.get("status") or "").strip().lower()
+
+    try:
+        page = max(1, int(args.get("page", 1)))
+        limit = min(50, max(1, int(args.get("limit", 12))))
+    except (TypeError, ValueError):
+        page, limit = 1, 12
+
+    query: dict[str, Any] = {}
+    if scope == "mine" and is_approved_faculty_or_admin(actor):
+        if actor["role"] == "admin":
+            pass
+        else:
+            query["owner_id"] = actor["_id"]
+        if status_filter in STATUSES:
+            query["status"] = status_filter
+    elif scope == "bank" and is_approved_faculty_or_admin(actor):
+        if actor["role"] == "admin":
+            pass
+        else:
+            query["$or"] = [
+                {"owner_id": actor["_id"]},
+                {"visibility": "public", "status": "published"},
+            ]
+        if status_filter in STATUSES:
+            query["status"] = status_filter
+    else:
+        # Public library: published public problems ONLY.
+        query["visibility"] = "public"
+        query["status"] = "published"
+
+    if topic:
+        query["topic"] = {"$regex": f"^{re.escape(topic)}$", "$options": "i"}
+    if difficulty in DIFFICULTIES:
+        query["difficulty"] = difficulty
+    if search:
+        query["$and"] = query.get("$and", []) + [
+            {
+                "$or": [
+                    {"title": {"$regex": re.escape(search), "$options": "i"}},
+                    {"topic": {"$regex": re.escape(search), "$options": "i"}},
+                ]
+            }
+        ]
+
+    solved_ids: set[str] = set()
+    if actor:
+        solved_cursor = db.submissions.distinct(
+            "problem_id",
+            {"user_id": actor["_id"], "verdict": "accepted", "scope": "practice"},
+        )
+        solved_ids = {str(pid) for pid in solved_cursor}
+
+    if solved_filter == "solved":
+        if not solved_ids:
+            return {"items": [], "total": 0, "page": page, "limit": limit, "topics": []}
+        query["_id"] = {"$in": [ObjectId(pid) for pid in solved_ids]}
+    elif solved_filter == "unsolved" and solved_ids:
+        query["_id"] = {"$nin": [ObjectId(pid) for pid in solved_ids]}
+
+    total = db.problems.count_documents(query)
+    skip = (page - 1) * limit
+    docs = list(db.problems.find(query).sort("updated_at", -1).skip(skip).limit(limit))
+    include_owner = is_approved_faculty_or_admin(actor) and scope in {"mine", "bank"}
+
+    topics_query = {"visibility": "public", "status": "published"} if scope == "public" else {}
+    topics = sorted(t for t in db.problems.distinct("topic", topics_query) if t)
+
+    return {
+        "items": [
+            serialize_public_problem(d, include_owner_meta=include_owner, solved=(str(d["_id"]) in solved_ids))
+            for d in docs
+        ],
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "topics": topics,
+    }
+
+
+def get_problem_detail(actor: dict[str, Any] | None, problem_id: str, include_hidden_for_owner: bool = False) -> tuple[dict[str, Any], int]:
+    oid = parse_object_id(problem_id)
+    if oid is None:
+        return {"error": "Problem not found."}, 404
+    db = get_db()
+    doc = db.problems.find_one({"_id": oid})
+    if not doc:
+        return {"error": "Problem not found."}, 404
+
+    is_owner_or_admin = _can_edit_problem(actor, doc)
+    is_public_published = doc.get("visibility") == "public" and doc.get("status") == "published"
+
+    if not is_public_published and not is_owner_or_admin:
+        # Return 404 so private or draft problem IDs cannot be probed.
+        return {"error": "Problem not found."}, 404
+
+    solved = False
+    if actor:
+        solved = (
+            db.submissions.count_documents(
+                {"user_id": actor["_id"], "problem_id": oid, "verdict": "accepted", "scope": "practice"},
+                limit=1,
+            )
+            > 0
+        )
+
+    payload = serialize_public_problem(doc, include_owner_meta=is_owner_or_admin, solved=solved)
+    if include_hidden_for_owner and is_owner_or_admin:
+        hidden = list(
+            db.problem_hidden_cases.find(
+                {"problem_id": oid, "version_number": int(doc.get("latest_version", 1))}
+            ).sort("case_index", 1)
+        )
+        payload["hidden_cases"] = [
+            {"input": h["input"], "output": h["expected_output"]} for h in hidden
+        ]
+    return {"problem": payload}, 200
+
+
+def get_problem_versions(actor: dict[str, Any], problem_id: str) -> tuple[dict[str, Any], int]:
+    oid = parse_object_id(problem_id)
+    if oid is None:
+        return {"error": "Problem not found."}, 404
+    db = get_db()
+    doc = db.problems.find_one({"_id": oid})
+    if not doc or not _can_edit_problem(actor, doc):
+        return {"error": "Forbidden."}, 403
+    versions = list(db.problem_versions.find({"problem_id": oid}).sort("version_number", -1))
+    return {
+        "versions": [
+            {
+                "version_id": str(v["_id"]),
+                "version_number": v["version_number"],
+                "title": v["title"],
+                "hidden_case_count": v.get("hidden_case_count", 0),
+                "created_at": iso_utc(v.get("created_at")),
+            }
+            for v in versions
+        ]
+    }, 200
+
+
+def seed_sum_of_two_integers(actor_id: ObjectId | None = None) -> dict[str, Any]:
+    """Local-only seed for 'Sum of Two Integers' specified in handbook Phase 04.
+
+    Refuses to run when APP_ENV is production or ALLOW_LOCAL_SEED is false.
+    """
+    app_env = current_app.config.get("APP_ENV", "development")
+    if app_env == "production" or not current_app.config.get("ALLOW_LOCAL_SEED"):
+        raise RuntimeError("Local seed is disabled in production or when ALLOW_LOCAL_SEED is false.")
+
+    db = get_db()
+    existing = db.problems.find_one({"slug": "sum-of-two-integers", "visibility": "public"})
+    if existing:
+        return {"seeded": False, "problem_id": str(existing["_id"]), "title": existing["title"]}
+
+    if actor_id is None:
+        admin = db.users.find_one({"role": "admin"})
+        actor_id = admin["_id"] if admin else ObjectId("000000000000000000000001")
+
+    now = utcnow()
+    sample_cases = [
+        {"input": "10 20\n", "output": "30", "explanation": "10 + 20 equals 30."}
+    ]
+    hidden_cases = [
+        {"input": "0 0\n", "output": "0"},
+        {"input": "-4 9\n", "output": "5"},
+        {"input": "1000 1000\n", "output": "2000"},
+    ]
+    doc = {
+        "title": "Sum of Two Integers",
+        "slug": "sum-of-two-integers",
+        "topic": "Basics",
+        "difficulty": "easy",
+        "statement": (
+            "Write a complete program that reads two integers separated by whitespace from standard input "
+            "and prints their sum to standard output.\n\n"
+            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+        ),
+        "input_format": "A single line containing two integers a and b separated by whitespace.",
+        "output_format": "Print a single integer representing a + b.",
+        "constraints": "-1000 <= a, b <= 1000",
+        "allowed_languages": ["c", "cpp", "java", "python"],
+        "time_limit_ms": 1000,
+        "memory_limit_mb": 128,
+        "checker_mode": "exact",
+        "sample_cases": sample_cases,
+        "visibility": "public",
+        "status": "published",
+        "owner_id": actor_id,
+        "latest_version": 0,
+        "hidden_case_count": len(hidden_cases),
+        "created_at": now,
+        "updated_at": now,
+    }
+    res = db.problems.insert_one(doc)
+    doc["_id"] = res.inserted_id
+    _write_immutable_version(db, doc, hidden_cases, actor_id)
+    return {"seeded": True, "problem_id": str(doc["_id"]), "title": doc["title"]}
