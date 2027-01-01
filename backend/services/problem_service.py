@@ -28,6 +28,17 @@ def _slugify(text: str) -> str:
     return s[:80] or "problem"
 
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
+
+
+def sanitize_io_text(value: Any) -> str:
+    """Clean invisible copy-paste chars (BOM, zero-width spaces, NBSP) and normalize newlines."""
+    text = "" if value is None else str(value)
+    text = text.replace("\u00a0", " ")
+    text = _ZERO_WIDTH_RE.sub("", text)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _validate_cases(cases: Any, label: str, allow_empty: bool = False) -> tuple[list[dict[str, str]], str | None]:
     if not isinstance(cases, list):
         return [], f"{label} must be a list."
@@ -37,8 +48,8 @@ def _validate_cases(cases: Any, label: str, allow_empty: bool = False) -> tuple[
     for idx, item in enumerate(cases):
         if not isinstance(item, dict):
             return [], f"{label} #{idx + 1} must be an object."
-        inp = str(item.get("input", ""))
-        out = str(item.get("output", ""))
+        inp = sanitize_io_text(item.get("input", ""))
+        out = sanitize_io_text(item.get("output", ""))
         if out == "":
             return [], f"{label} #{idx + 1} expected output cannot be empty."
         entry = {"input": inp, "output": out}

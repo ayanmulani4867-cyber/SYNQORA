@@ -278,6 +278,9 @@ export default function ProblemBankPage() {
 
             <div>
               <strong>Public Sample Cases ({form.sample_cases.length})</strong>
+              <p style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)", marginTop: 2 }}>
+                Enter plain stdin values and exact expected stdout only (for example, Input: <code>10 20</code>, Output: <code>30</code> — no labels or commas unless required).
+              </p>
               {form.sample_cases.map((c, idx) => (
                 <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, marginTop: 8, alignItems: "start" }}>
                   <textarea rows={2} placeholder="Sample input" className="cz-textarea" value={c.input} onChange={(e) => {
@@ -308,6 +311,9 @@ export default function ProblemBankPage() {
 
             <div>
               <strong>Private Hidden Grading Cases ({form.hidden_cases.length})</strong>
+              <p style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)", marginTop: 2 }}>
+                Keep the exact same format as sample cases (plain stdin values and expected stdout only).
+              </p>
               {form.hidden_cases.map((c, idx) => (
                 <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, marginTop: 8, alignItems: "start" }}>
                   <textarea rows={2} placeholder="Hidden input" className="cz-textarea" value={c.input} onChange={(e) => {

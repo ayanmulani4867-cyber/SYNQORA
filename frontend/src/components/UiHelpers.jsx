@@ -344,7 +344,11 @@ export function verdictBadgeClass(value) {
 }
 
 export function normalizeSampleOutput(text, checkerMode = "exact") {
-  let normalized = String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  let normalized = String(text ?? "")
+    .replace(/\u00a0/g, " ")
+    .replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
   if (normalized.endsWith("\n")) {
     normalized = normalized.slice(0, -1);
   }

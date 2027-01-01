@@ -14,11 +14,21 @@ from backend.services.runner_adapter import (
 
 
 def normalize_output(text: str, checker_mode: str = "exact") -> str:
-    """Normalize BOM, CRLF, trailing spaces/tabs per line, and one final trailing newline.
+    """Normalize BOM, zero-width chars, NBSP, CRLF, trailing spaces/tabs per line, and one final newline.
 
     Internal whitespace and extra trailing blank lines are preserved unless checker_mode == 'token'.
     """
-    normalized = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    normalized = (
+        (text or "")
+        .replace("\u00a0", " ")
+        .replace("\ufeff", "")
+        .replace("\u200b", "")
+        .replace("\u200c", "")
+        .replace("\u200d", "")
+        .replace("\u2060", "")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
     if normalized.endswith("\n"):
         normalized = normalized[:-1]
     if checker_mode == "token":
@@ -40,11 +50,22 @@ def _eval_single_case(
     memory_limit_mb: int,
     checker_mode: str,
 ) -> dict[str, Any]:
+    clean_stdin = (
+        str(case.get("input", "") or "")
+        .replace("\u00a0", " ")
+        .replace("\ufeff", "")
+        .replace("\u200b", "")
+        .replace("\u200c", "")
+        .replace("\u200d", "")
+        .replace("\u2060", "")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
     try:
         res = runner.execute(
             language=language,
             source_code=source_code,
-            stdin=case.get("input", ""),
+            stdin=clean_stdin,
             time_limit_ms=time_limit_ms,
             memory_limit_mb=memory_limit_mb,
         )

@@ -102,6 +102,8 @@ def test_output_comparison_whitespace_rules():
     assert compare_output("30", "30\n") is True
     assert compare_output("30 \n", "30\n", checker_mode="exact") is True
     assert compare_output("\ufeff30\n", "30\n", checker_mode="exact") is True
+    assert compare_output("\u200b30\n", "30\n", checker_mode="exact") is True
+    assert compare_output("1\u00a02\n", "1 2\n", checker_mode="exact") is True
     assert compare_output("1  2\n", "1 2\n", checker_mode="exact") is False
     assert compare_output("1  2\n", "1 2\n", checker_mode="token") is True
     assert compare_output("30\n\n", "30\n", checker_mode="exact") is False

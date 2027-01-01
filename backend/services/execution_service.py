@@ -15,7 +15,7 @@ from pymongo.errors import DuplicateKeyError
 from backend.extensions import get_db, get_redis, redis_key
 from backend.security import check_rate_limit, iso_utc, parse_object_id, utcnow
 from backend.services.grading_service import grade_against_cases
-from backend.services.problem_service import SUPPORTED_LANGUAGES
+from backend.services.problem_service import SUPPORTED_LANGUAGES, sanitize_io_text
 from backend.services.queue_service import (
     claim_job_lease,
     enqueue_job,
@@ -207,7 +207,7 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
 
     source = payload.get("source")
     raw_stdin = payload.get("stdin")
-    stdin = "" if raw_stdin is None else str(raw_stdin)
+    stdin = sanitize_io_text("" if raw_stdin is None else raw_stdin)
     if not isinstance(source, str) or not source.strip():
         return {"error": "Source code cannot be empty."}, 400
 

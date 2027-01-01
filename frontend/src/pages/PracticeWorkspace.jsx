@@ -46,6 +46,14 @@ const MONACO_LANG_MAP = {
 const RUN_POLL_DEADLINE_MS = 60_000;
 const SUBMISSION_POLL_DEADLINE_MS = 90_000;
 
+function cleanStdinText(value) {
+  return String(value ?? "")
+    .replace(/\u00a0/g, " ")
+    .replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+}
+
 function sleepAbortable(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -154,7 +162,7 @@ export default function PracticeWorkspace() {
         if (p.allowed_languages?.length && !p.allowed_languages.includes(ctxRef.current.language)) {
           setLanguage(p.allowed_languages[0]);
         }
-        setStdin(p.sample_cases?.[0]?.input ?? "");
+        setStdin(cleanStdinText(p.sample_cases?.[0]?.input ?? ""));
       } catch (err) {
         if (active) setError(err.message);
       } finally {
@@ -347,7 +355,7 @@ export default function PracticeWorkspace() {
     const controller = new AbortController();
     pollAbortRef.current = controller;
     busyRef.current = true;
-    const runStdin = stdin;
+    const runStdin = cleanStdinText(stdin);
 
     setBusyAction("run");
     setStatusNote("Submitting code to isolated runner…");
@@ -538,13 +546,13 @@ export default function PracticeWorkspace() {
   const matchedSampleIdx =
     consoleOut && ["ok", "completed"].includes(consoleOut.outcome) && problem?.sample_cases?.length
       ? problem.sample_cases.findIndex(
-          (c) => String(c.input ?? "").replace(/\r\n/g, "\n").trim() === String(lastRunStdin ?? "").replace(/\r\n/g, "\n").trim()
-        )
+        (c) => String(c.input ?? "").replace(/\r\n/g, "\n").trim() === String(lastRunStdin ?? "").replace(/\r\n/g, "\n").trim()
+      )
       : -1;
   const matchedSamplePass =
     matchedSampleIdx >= 0
       ? normalizeSampleOutput(consoleOut.stdout, problem.checker_mode) ===
-        normalizeSampleOutput(problem.sample_cases[matchedSampleIdx].output, problem.checker_mode)
+      normalizeSampleOutput(problem.sample_cases[matchedSampleIdx].output, problem.checker_mode)
       : null;
 
   let sampleDiffHint = "";
@@ -936,6 +944,11 @@ export default function PracticeWorkspace() {
                       <div>
                         <strong style={{ fontSize: "0.78rem", color: "var(--cz-danger)" }}>Stderr:</strong>
                         <pre className="cz-console-pre error">{consoleOut.stderr}</pre>
+                        {consoleOut.stderr.includes("InputMismatchException") && (
+                          <div style={{ fontSize: "0.79rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-warning)", marginTop: 4 }}>
+                            Tip: <code>Scanner.nextInt()</code> found non-integer text in Custom Input. Remove labels, commas, or extra words and pass plain space-separated numbers (e.g., <code>10 20</code>).
+                          </div>
+                        )}
                       </div>
                     )}
 
