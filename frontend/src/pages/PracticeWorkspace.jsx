@@ -25,6 +25,7 @@ import {
   InlineCodeText,
   inspectStdinWarnings,
   normalizeSampleOutput,
+  programReadsStdin,
   SkeletonRows,
   useToast,
   utf8ByteLength,
@@ -86,6 +87,7 @@ export default function PracticeWorkspace() {
   const [selectedSampleIdx, setSelectedSampleIdx] = useState(0);
   const [showEscapedSample, setShowEscapedSample] = useState(false);
   const [customStdin, setCustomStdin] = useState("");
+  const [customInputErr, setCustomInputErr] = useState("");
   const [consoleOut, setConsoleOut] = useState(null);
   const [subResult, setSubResult] = useState(null);
   const [lastRunMeta, setLastRunMeta] = useState({ input_source: "custom", sample_index: null, stdin: "" });
@@ -105,6 +107,7 @@ export default function PracticeWorkspace() {
   const revRef = useRef(0);
   const sourceRef = useRef("");
   const customStdinRef = useRef("");
+  const customStdinElRef = useRef(null);
   const inputModeRef = useRef("sample");
   const selectedSampleIdxRef = useRef(0);
   const problemRef = useRef(null);
@@ -175,7 +178,10 @@ export default function PracticeWorkspace() {
         setShowEscapedSample(false);
         setCustomStdin("");
         customStdinRef.current = "";
-        setInputMode(p.sample_cases?.length ? "sample" : "custom");
+        setCustomInputErr("");
+        const initialMode = p.sample_cases?.length ? "sample" : "custom";
+        inputModeRef.current = initialMode;
+        setInputMode(initialMode);
       } catch (err) {
         if (active) setError(err.message);
       } finally {
@@ -361,7 +367,10 @@ export default function PracticeWorkspace() {
     const raw = samples[safeIdx]?.input == null ? "" : String(samples[safeIdx].input);
     customStdinRef.current = raw;
     setCustomStdin(raw);
+    setCustomInputErr("");
+    selectedSampleIdxRef.current = safeIdx;
     setSelectedSampleIdx(safeIdx);
+    inputModeRef.current = "custom";
     setInputMode("custom");
     toast.info(`Loaded Sample ${safeIdx + 1} raw input into Custom Input.`, 1800);
   }
@@ -377,22 +386,40 @@ export default function PracticeWorkspace() {
       toast.warning("Write a program before running.");
       return;
     }
-    cancelActivePoll();
-    const seq = actionSeqRef.current;
-    const controller = new AbortController();
-    pollAbortRef.current = controller;
-    busyRef.current = true;
 
     const samples = problemRef.current?.sample_cases || [];
     const usingSample = inputModeRef.current === "sample" && samples.length > 0;
     const sampleIdx = usingSample
       ? Math.max(0, Math.min(samples.length - 1, selectedSampleIdxRef.current))
       : null;
+    // Read live DOM textarea value when mounted so rapid typing/IME/autofill before React re-render is never lost.
+    const liveCustom =
+      customStdinElRef.current != null
+        ? customStdinElRef.current.value
+        : customStdinRef.current;
     // Send exact raw input verbatim — never silently strip or modify characters.
     const runStdin = usingSample
       ? (samples[sampleIdx]?.input == null ? "" : String(samples[sampleIdx].input))
-      : customStdinRef.current;
+      : liveCustom;
     const inputSource = usingSample ? "sample" : "custom";
+
+    if (!usingSample && runStdin.trim() === "" && programReadsStdin(language, currentSource)) {
+      const msg =
+        samples.length > 0
+          ? "Custom Input is empty. Enter input values (e.g. 10 on line 1, 20 on line 2), click Load Sample 1, or switch to the Sample Input tab."
+          : "Custom Input is empty. Enter input values (e.g. 10 on line 1, 20 on line 2) before running a program that reads stdin.";
+      setCustomInputErr(msg);
+      toast.warning(msg);
+      customStdinElRef.current?.focus();
+      return;
+    }
+    setCustomInputErr("");
+
+    cancelActivePoll();
+    const seq = actionSeqRef.current;
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+    busyRef.current = true;
 
     setBusyAction("run");
     setStatusNote(
@@ -946,7 +973,11 @@ export default function PracticeWorkspace() {
                       role="tab"
                       aria-selected={inputMode === "sample"}
                       className={`cz-ide-tab ${inputMode === "sample" ? "active" : ""}`}
-                      onClick={() => setInputMode("sample")}
+                      onClick={() => {
+                        inputModeRef.current = "sample";
+                        setInputMode("sample");
+                        setCustomInputErr("");
+                      }}
                     >
                       <Terminal size={12} aria-hidden="true" />
                       Sample Input
@@ -957,7 +988,10 @@ export default function PracticeWorkspace() {
                     role="tab"
                     aria-selected={inputMode === "custom"}
                     className={`cz-ide-tab ${inputMode === "custom" ? "active" : ""}`}
-                    onClick={() => setInputMode("custom")}
+                    onClick={() => {
+                      inputModeRef.current = "custom";
+                      setInputMode("custom");
+                    }}
                   >
                     Custom Input
                   </button>
@@ -971,7 +1005,11 @@ export default function PracticeWorkspace() {
                         className="cz-select"
                         style={{ width: "auto", padding: "2px 6px", fontSize: "0.72rem" }}
                         value={safeSampleIdx}
-                        onChange={(e) => setSelectedSampleIdx(Number(e.target.value))}
+                        onChange={(e) => {
+                          const nextIdx = Number(e.target.value);
+                          selectedSampleIdxRef.current = nextIdx;
+                          setSelectedSampleIdx(nextIdx);
+                        }}
                       >
                         {sampleCases.map((_, idx) => (
                           <option key={idx} value={idx}>Sample {idx + 1}</option>
@@ -1051,6 +1089,7 @@ export default function PracticeWorkspace() {
                   <label htmlFor="custom-stdin" className="sr-only">Custom Input (STDIN)</label>
                   <textarea
                     id="custom-stdin"
+                    ref={customStdinElRef}
                     rows={5}
                     className="cz-ide-stdin"
                     value={customStdin}
@@ -1061,9 +1100,20 @@ export default function PracticeWorkspace() {
                     onChange={(e) => {
                       customStdinRef.current = e.target.value;
                       setCustomStdin(e.target.value);
+                      if (customInputErr) setCustomInputErr("");
                     }}
                     placeholder={"Enter raw program input here (supports multiple lines, spaces, tabs, negatives)…\nExample:\n10\n20"}
                   />
+                  {customInputErr && (
+                    <div className="cz-ide-input-warn" role="alert" style={{ color: "#991b1b", background: "#fef2f2", borderTopColor: "#fecaca" }}>
+                      <strong>Input required:</strong> {customInputErr}
+                    </div>
+                  )}
+                  {!customInputErr && customStdin.trim() === "" && (
+                    <div className="cz-ide-input-warn" role="status">
+                      Custom Input is empty. Enter input values above (e.g. <code>10</code> on line 1, <code>20</code> on line 2){sampleCases.length > 0 ? ", click Load Sample 1, or switch to the Sample Input tab." : "."}
+                    </div>
+                  )}
                   {customWarnings.length > 0 && (
                     <div className="cz-ide-input-warn" role="alert">
                       <strong>Input format notice:</strong> {customWarnings.join(" ")}

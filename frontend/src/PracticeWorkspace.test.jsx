@@ -568,8 +568,16 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
     expect(screen.getByText(/Output \(stdout\):/i)).toBeInTheDocument();
     expect(screen.getByText(/Scanner\.nextInt\(\)/i)).toBeInTheDocument();
 
-    // Clear button empties stdin and handles NoSuchElementException gracefully
+    // Clear button empties stdin: blocks Java Scanner program with a clear validation message
     fireEvent.click(screen.getByRole("button", { name: /^Clear$/i }));
+    fireEvent.change(screen.getByLabelText(/^Language$/i), { target: { value: "java" } });
+    fireEvent.change(editor, { target: { value: "import java.util.Scanner; public class Main { Scanner sc = new Scanner(System.in); }" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
+    await waitFor(() => expect(screen.getByText(/Input required:/i)).toBeInTheDocument());
+    expect(sentRequests).toHaveLength(3);
+
+    // Non-stdin program still runs cleanly with empty stdin (0 B) and server-side NoSuchElementException tip remains intact
+    fireEvent.change(editor, { target: { value: "public class Main { public static void main(String[] a){} }" } });
     fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
     await waitFor(() => expect(screen.getByText(/Custom: 0 B/i)).toBeInTheDocument());
     expect(screen.getByText(/tried to read more input than provided/i)).toBeInTheDocument();

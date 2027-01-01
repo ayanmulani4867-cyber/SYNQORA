@@ -390,3 +390,21 @@ export function utf8ByteLength(text) {
     return String(text ?? "").length;
   }
 }
+
+export function programReadsStdin(language, source) {
+  const code = String(source || "");
+  if (!code.trim()) return false;
+  if (language === "java") {
+    return /\bScanner\b|\bSystem\.in\b|\bBufferedReader\b|\bDataInputStream\b|\bConsole\b/.test(code);
+  }
+  if (language === "python") {
+    return /\binput\s*\(|\bsys\.stdin\b|\bfileinput\b/.test(code);
+  }
+  if (language === "c") {
+    return /\bscanf\s*\(|\bfscanf\s*\(\s*stdin|\bgetchar\s*\(|\bfgets\s*\(|\bgetline\s*\(|\bgets\s*\(/.test(code);
+  }
+  if (language === "cpp") {
+    return /\bcin\b|\bgetline\s*\(|\bscanf\s*\(|\bgetchar\s*\(|\bfgets\s*\(/.test(code);
+  }
+  return false;
+}
