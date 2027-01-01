@@ -168,8 +168,8 @@ function StudentDashboard({ user, onOpenJoinTest }) {
           ) : practiceItems.length === 0 ? (
             <div className="cz-empty">
               {user
-                ? "No unsolved public problems right now. Check the problem library or wait for an admin to publish problems."
-                : "No public problems are published yet. Seed a local problem or ask an admin to publish one."}
+                ? "No unsolved public problems right now. Check the problem library or check back after your instructor publishes problems."
+                : "No public problems are published yet. Check back soon or contact your instructor."}
             </div>
           ) : (
             <div className="cz-practice-list">

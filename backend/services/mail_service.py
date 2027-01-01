@@ -32,8 +32,13 @@ def send_email(to_address: str, subject: str, body: str) -> None:
     port = int(current_app.config.get("SMTP_PORT", 587))
     username = str(current_app.config.get("SMTP_USERNAME") or "").strip()
     password = str(current_app.config.get("SMTP_PASSWORD") or "")
-    use_tls = bool(current_app.config.get("SMTP_USE_TLS", True))
-    sender = str(current_app.config.get("SMTP_FROM") or "noreply@codezero.local")
+    use_ssl = bool(current_app.config.get("SMTP_USE_SSL", False)) or port == 465
+    use_tls = bool(current_app.config.get("SMTP_USE_TLS", True)) and not use_ssl
+    sender = str(current_app.config.get("SMTP_FROM") or username).strip()
+    if not sender:
+        raise MailDeliveryError(
+            "Email delivery sender is missing (configure SMTP_FROM or SMTP_USERNAME)."
+        )
 
     msg = EmailMessage()
     msg["From"] = sender
@@ -42,11 +47,17 @@ def send_email(to_address: str, subject: str, body: str) -> None:
     msg.set_content(body)
 
     try:
-        with smtplib.SMTP(host, port, timeout=10) as client:
-            if use_tls:
-                client.starttls()
-            if username:
-                client.login(username, password)
-            client.send_message(msg)
+        if use_ssl:
+            with smtplib.SMTP_SSL(host, port, timeout=10) as client:
+                if username:
+                    client.login(username, password)
+                client.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=10) as client:
+                if use_tls:
+                    client.starttls()
+                if username:
+                    client.login(username, password)
+                client.send_message(msg)
     except Exception as exc:
         raise MailDeliveryError(f"SMTP delivery failed ({exc.__class__.__name__}).") from exc

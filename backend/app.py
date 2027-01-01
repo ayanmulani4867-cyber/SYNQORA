@@ -105,11 +105,24 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 resp.headers["Cache-Control"] = "no-cache"
                 return resp
 
+    if app.config.get("APP_ENV") == "production" and not app.config.get("TESTING"):
+        if not app.config.get("SMTP_HOST"):
+            app.logger.warning("SMTP_HOST is not set; user registration OTP emails will return HTTP 503.")
+        if not app.config.get("RUNNER_URL"):
+            app.logger.warning("RUNNER_URL is not set; code execution/grading will return HTTP 503.")
+        if app.config.get("COOKIE_SECURE") and str(app.config.get("PUBLIC_ORIGIN", "")).startswith("http://"):
+            app.logger.warning("COOKIE_SECURE is true while PUBLIC_ORIGIN uses http://; session cookies require HTTPS.")
+
     @app.after_request
     def _security_headers(response):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if app.config.get("COOKIE_SECURE"):
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
         return response
 
     @app.errorhandler(HTTPException)

@@ -65,6 +65,7 @@ class RunnerAdapter:
         runner_url: str,
         runner_token: str = "",
         auth_header: str = "X-Auth-Token",
+        rapidapi_host: str = "",
         timeout_seconds: float = 10.0,
         max_poll_attempts: int = 20,
         poll_interval_seconds: float = 0.5,
@@ -72,7 +73,12 @@ class RunnerAdapter:
     ):
         self.runner_url = (runner_url or "").strip().rstrip("/")
         self.runner_token = (runner_token or "").strip()
-        self.auth_header = (auth_header or "X-Auth-Token").strip()
+        self.rapidapi_host = (rapidapi_host or "").strip()
+        raw_header = (auth_header or "X-Auth-Token").strip()
+        # Automatically switch default header when using Judge0 CE via RapidAPI.
+        if self.rapidapi_host and raw_header.lower() == "x-auth-token":
+            raw_header = "X-RapidAPI-Key"
+        self.auth_header = raw_header
         self.timeout_seconds = float(timeout_seconds)
         self.max_poll_attempts = int(max_poll_attempts)
         self.poll_interval_seconds = float(poll_interval_seconds)
@@ -94,6 +100,8 @@ class RunnerAdapter:
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self.runner_token:
             headers[self.auth_header] = self.runner_token
+        if self.rapidapi_host:
+            headers["X-RapidAPI-Host"] = self.rapidapi_host
         return headers
 
     def discover_languages(self, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
@@ -307,6 +315,7 @@ def build_runner_from_config(config: dict[str, Any]) -> RunnerAdapter:
         runner_url=config.get("RUNNER_URL", ""),
         runner_token=config.get("RUNNER_TOKEN", ""),
         auth_header=config.get("RUNNER_AUTH_HEADER", "X-Auth-Token"),
+        rapidapi_host=config.get("RUNNER_RAPIDAPI_HOST", ""),
         timeout_seconds=config.get("RUNNER_TIMEOUT_SECONDS", 10.0),
         max_poll_attempts=config.get("RUNNER_MAX_POLL_ATTEMPTS", 20),
         poll_interval_seconds=config.get("RUNNER_POLL_INTERVAL_SECONDS", 0.5),

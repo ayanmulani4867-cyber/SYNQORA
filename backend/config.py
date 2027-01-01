@@ -54,11 +54,27 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     )
 
     secret_key = os.environ.get("SECRET_KEY", "").strip()
-    if not secret_key:
-        if app_env == "production" and not is_testing:
-            raise RuntimeError("SECRET_KEY must be set in production.")
+    is_prod = app_env == "production" and not is_testing
+    allow_local_seed = _as_bool(os.environ.get("ALLOW_LOCAL_SEED"), False)
+
+    if is_prod:
+        if (
+            not secret_key
+            or secret_key == "dev-insecure-change-me-in-env"
+            or secret_key.upper().startswith("REPLACE_WITH_")
+            or len(secret_key) < 32
+        ):
+            raise RuntimeError(
+                "Production SECRET_KEY must be a unique random string of at least 32 characters."
+            )
+        if allow_local_seed:
+            raise RuntimeError("ALLOW_LOCAL_SEED must be false in production.")
+    elif not secret_key:
         # Ephemeral fallback only for non-production environments without .env
         secret_key = "dev-insecure-change-me-in-env"
+
+    smtp_port = _as_int(os.environ.get("SMTP_PORT"), 587)
+    smtp_use_ssl = _as_bool(os.environ.get("SMTP_USE_SSL"), default=(smtp_port == 465))
 
     cfg: dict[str, Any] = {
         "APP_ENV": app_env,
@@ -82,16 +98,18 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "HEALTHCHECK_TIMEOUT_MS": max(200, _as_int(os.environ.get("HEALTHCHECK_TIMEOUT_MS"), 1500)),
         "MAX_SOURCE_BYTES": max(1024, _as_int(os.environ.get("MAX_SOURCE_BYTES"), 65536)),
         "MAX_STDIN_BYTES": max(1024, _as_int(os.environ.get("MAX_STDIN_BYTES"), 65536)),
-        "ALLOW_LOCAL_SEED": _as_bool(os.environ.get("ALLOW_LOCAL_SEED"), False),
+        "ALLOW_LOCAL_SEED": allow_local_seed,
         "SMTP_HOST": os.environ.get("SMTP_HOST", "").strip(),
-        "SMTP_PORT": _as_int(os.environ.get("SMTP_PORT"), 587),
+        "SMTP_PORT": smtp_port,
         "SMTP_USERNAME": os.environ.get("SMTP_USERNAME", "").strip(),
         "SMTP_PASSWORD": os.environ.get("SMTP_PASSWORD", ""),
-        "SMTP_USE_TLS": _as_bool(os.environ.get("SMTP_USE_TLS"), True),
-        "SMTP_FROM": os.environ.get("SMTP_FROM", "noreply@codezero.local").strip(),
+        "SMTP_USE_TLS": _as_bool(os.environ.get("SMTP_USE_TLS"), default=(not smtp_use_ssl)),
+        "SMTP_USE_SSL": smtp_use_ssl,
+        "SMTP_FROM": os.environ.get("SMTP_FROM", "").strip(),
         "RUNNER_URL": os.environ.get("RUNNER_URL", "").strip().rstrip("/"),
         "RUNNER_TOKEN": os.environ.get("RUNNER_TOKEN", "").strip(),
         "RUNNER_AUTH_HEADER": os.environ.get("RUNNER_AUTH_HEADER", "X-Auth-Token").strip(),
+        "RUNNER_RAPIDAPI_HOST": os.environ.get("RUNNER_RAPIDAPI_HOST", "").strip(),
         "RUNNER_TIMEOUT_SECONDS": max(1.0, _as_float(os.environ.get("RUNNER_TIMEOUT_SECONDS"), 10.0)),
         "RUNNER_MAX_POLL_ATTEMPTS": max(1, _as_int(os.environ.get("RUNNER_MAX_POLL_ATTEMPTS"), 20)),
         "RUNNER_POLL_INTERVAL_SECONDS": max(

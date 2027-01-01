@@ -81,14 +81,18 @@ Oracle Cloud Always Free requires a credit/debit card (international online veri
 
 ---
 
-## OTP Email (Gmail App Password — Port 587 STARTTLS)
-[`mail_service.py`](../backend/services/mail_service.py) uses `smtplib.SMTP` with `STARTTLS` (**port `587`**, not implicit SSL port `465`):
-- Turn on Google 2-Step Verification → create a 16-character **App Password**.
-- Set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USE_TLS=true`, `SMTP_USERNAME=<your-gmail>`, `SMTP_PASSWORD=<16-char-app-password>`, `SMTP_FROM=<your-gmail>`.
-- For higher daily volume, use **Brevo** or **Resend** SMTP on port `587`. Without `SMTP_HOST`, registration honestly returns HTTP `503`.
+## OTP Email (SMTP — Port 587 STARTTLS or Port 465 SSL/TLS)
+[`mail_service.py`](../backend/services/mail_service.py) supports both `STARTTLS` (port `587`: Gmail, Brevo, Resend, AWS SES) and implicit `SMTP_SSL` (port `465`: Zoho, Hostinger, Gmail SSL):
+- **Gmail example**: turn on Google 2-Step Verification → create a 16-character **App Password**, then set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USE_TLS=true`, `SMTP_USE_SSL=false`, `SMTP_USERNAME=<your-gmail>`, `SMTP_PASSWORD=<16-char-app-password>`, `SMTP_FROM=<your-gmail>`.
+- **Higher-volume production**: use **Brevo**, **Resend**, **Zoho Mail**, or **AWS SES** SMTP credentials. Without `SMTP_HOST`, registration returns HTTP `503`.
+
+## Isolated Code Execution Runner (Judge0 CE)
+- **Self-hosted Judge0 CE**: set `RUNNER_URL`, `RUNNER_TOKEN`, and `RUNNER_AUTH_HEADER=X-Auth-Token`.
+- **RapidAPI Judge0 CE**: set `RUNNER_URL=https://judge0-ce.p.rapidapi.com`, `RUNNER_TOKEN=<your-rapidapi-key>`, and `RUNNER_RAPIDAPI_HOST=judge0-ce.p.rapidapi.com` (`X-RapidAPI-Key` is selected automatically).
+- **Production fail-fast guards**: `APP_ENV=production` refuses to boot with weak/placeholder `SECRET_KEY` (<32 chars) or `ALLOW_LOCAL_SEED=true`. The `seed-local` CLI refuses production.
 
 ## Backup, Restore & Data Retention
-- Run `scripts/backup_restore.sh codezero ./backups` before upgrades or exams.
+- Run `MONGO_URI="<prod-uri>" ./scripts/backup_restore.sh codezero ./backups` (or `MONGO_CONTAINER=...`) before upgrades or exams.
 - Rehearse restore into a separate DB (`codezero_restore_check`) and verify collection counts before overwriting anything.
 - **Retention guidance** (confirm with college guide): delete raw student email/PRN/source code after the academic retention period via scoped MongoDB queries; keep anonymized aggregate metrics and audit logs without raw source code or secrets.
 - **Runner isolation checklist**: runner host must have no outbound internet (`enable_network: false`), no host credentials, no application volume mounts, CPU/memory/PID limits enforced, and container cleanup after each job.
