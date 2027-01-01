@@ -2,21 +2,26 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Clock, ShieldAlert } from "lucide-react";
 import { apiRequest, formatDateTime } from "../api.js";
+import { ConfirmModal, InlineCodeText, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
 
 const MonacoEditor = lazy(() => import("@monaco-editor/react"));
 
 export function StudentTestsPage({ onOpenJoinTest }) {
+  const toast = useToast();
   const [tests, setTests] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [batchCode, setBatchCode] = useState("");
-  const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
   async function load() {
+    setLoading(true);
     try {
       const res = await apiRequest("/api/tests?scope=mine");
       setTests(res.items || []);
     } catch (e) {
       setError(e.message);
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -25,11 +30,11 @@ export function StudentTestsPage({ onOpenJoinTest }) {
   async function joinBatch(e) {
     e.preventDefault();
     setError("");
-    setMsg("");
     try {
-      const res = await apiRequest("/api/batches/join", { method: "POST", body: { code: batchCode } });
-      setMsg(`Enrolled in batch: ${res.batch.name}`);
+      const res = await apiRequest("/api/batches/join", { method: "POST", body: { code: batchCode.trim() } });
+      toast.success(`Enrolled in batch: ${res.batch.name}`);
       setBatchCode("");
+      await load();
     } catch (err) {
       setError(err.message);
     }
@@ -41,24 +46,27 @@ export function StudentTestsPage({ onOpenJoinTest }) {
         <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>Tests & Rooms</h1>
         <button type="button" className="cz-btn cz-btn-primary" onClick={onOpenJoinTest}>Join Test by 6-Digit Code</button>
       </div>
-      {msg && <div className="cz-alert cz-alert-success">{msg}</div>}
-      {error && <div className="cz-alert cz-alert-error">{error}</div>}
+      {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
       <form className="cz-card" style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={joinBatch}>
         <div className="cz-field" style={{ flex: "1 1 240px" }}>
           <label htmlFor="join-batch-code">Reusable Batch Invite Code</label>
-          <input id="join-batch-code" className="cz-input" placeholder="CZB-XXXXXX" value={batchCode} onChange={(e) => setBatchCode(e.target.value)} />
+          <input id="join-batch-code" className="cz-input" placeholder="CZB-XXXXXX" value={batchCode} onChange={(e) => setBatchCode(e.target.value)} required />
         </div>
         <button type="submit" className="cz-btn cz-btn-secondary">Enroll in Batch</button>
       </form>
       <section className="cz-card">
-        {tests.length === 0 ? <div className="cz-empty">No joined or open tests yet.</div> : (
+        {loading ? (
+          <SkeletonRows count={3} />
+        ) : tests.length === 0 ? (
+          <div className="cz-empty">No joined or open tests yet.</div>
+        ) : (
           <div className="cz-practice-list">
             {tests.map((t) => (
               <div key={t.id} className="cz-practice-row">
                 <div>
                   <div className="cz-practice-title">{t.title}</div>
                   <div className="cz-practice-meta">
-                    <span className="cz-badge cz-badge-info">{t.state}</span>
+                    <span className={`cz-badge ${t.state === "running" ? "cz-badge-success" : "cz-badge-info"}`}>{t.state}</span>
                     <span>{t.duration_minutes} min</span>
                     <span>Scoring: {t.scoring_mode}</span>
                   </div>
@@ -82,6 +90,7 @@ export function TestLobbyPage() {
   const navigate = useNavigate();
   const [status, setStatus] = useState(null);
   const [acceptedBox, setAcceptedBox] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
   const fullscreenSupported = Boolean(document.documentElement?.requestFullscreen);
 
@@ -112,10 +121,12 @@ export function TestLobbyPage() {
 
   async function handleStartExam() {
     setError("");
+    setStarting(true);
     try {
       if (!status?.rules_accepted) {
         if (!acceptedBox) {
           setError("Check the box confirming you understand the strict-mode examination rules.");
+          setStarting(false);
           return;
         }
         await apiRequest(`/api/exams/${testId}/accept-rules`, { method: "POST" });
@@ -126,17 +137,24 @@ export function TestLobbyPage() {
       navigate(`/exam/${testId}`);
     } catch (e) {
       setError(e.message);
+      setStarting(false);
     }
   }
 
-  if (!status) return <div className="cz-card cz-empty">{error || "Connecting to waiting room…"}</div>;
+  if (!status) {
+    return (
+      <div className="cz-card">
+        {error ? <div className="cz-alert cz-alert-error">{error}</div> : <SkeletonRows count={3} />}
+      </div>
+    );
+  }
 
   return (
-    <div style={{ maxWidth: 720, margin: "0 auto", display: "flex", flexDirection: "column", gap: 16 }}>
+    <div style={{ maxWidth: 720, margin: "0 auto", width: "100%", display: "flex", flexDirection: "column", gap: 16 }}>
       <section className="cz-card">
         <div className="cz-card-header">
           <h1 style={{ fontSize: "1.4rem", fontWeight: 700 }}>{status.title}</h1>
-          <span className="cz-badge cz-badge-info">{status.state}</span>
+          <span className={`cz-badge ${status.state === "running" ? "cz-badge-success" : "cz-badge-info"}`}>{status.state}</span>
         </div>
         <p style={{ fontSize: "0.9rem", color: "var(--cz-text-secondary)" }}>
           Server UTC time: <strong>{formatDateTime(status.server_time)}</strong> · Duration: <strong>{status.duration_minutes} minutes</strong> · Scoring: <strong>{status.scoring_mode}</strong>
@@ -158,7 +176,7 @@ export function TestLobbyPage() {
 
         {!fullscreenSupported && (
           <div className="cz-alert cz-alert-info" style={{ marginTop: 12 }}>
-            Your browser does not support the Fullscreen API. You may still start, and this will be recorded with your attempt.
+            <div>Your browser does not support the Fullscreen API. You may still start, and this will be recorded with your attempt.</div>
           </div>
         )}
 
@@ -166,7 +184,7 @@ export function TestLobbyPage() {
 
         {status.attempt_state === "finalized" ? (
           <div className="cz-alert cz-alert-success" style={{ marginTop: 16 }}>
-            Attempt finalized ({status.finalize_reason}). <Link to={`/exam/${testId}`} style={{ marginLeft: 8 }}>View Receipt →</Link>
+            <div>Attempt finalized ({status.finalize_reason}). <Link to={`/exam/${testId}`} style={{ marginLeft: 8 }}>View Receipt →</Link></div>
           </div>
         ) : (
           <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 12 }}>
@@ -178,11 +196,11 @@ export function TestLobbyPage() {
             )}
             {status.state === "waiting" ? (
               <p style={{ fontSize: "0.9rem", color: "var(--cz-text-muted)" }}>
-                Waiting for the host to start the exam (polling server every 3 seconds)…
+                <span className="cz-status-dot online" /> Waiting for the host to start the exam (polling server every 3 seconds)…
               </p>
             ) : status.state === "running" ? (
-              <button type="button" className="cz-btn cz-btn-primary" onClick={handleStartExam}>
-                Enter Strict Exam Workspace
+              <button type="button" className="cz-btn cz-btn-primary" disabled={starting} onClick={handleStartExam}>
+                {starting ? "Starting…" : "Enter Strict Exam Workspace"}
               </button>
             ) : (
               <p style={{ color: "var(--cz-text-muted)" }}>Exam state: {status.state}</p>
@@ -199,16 +217,20 @@ export function StrictExamPage() {
   const [attempt, setAttempt] = useState(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const [answers, setAnswers] = useState({});
+  const [saveState, setSaveState] = useState("idle"); // idle | saving | saved | retry
   const [saveLabel, setSaveLabel] = useState("");
   const [remaining, setRemaining] = useState(null);
   const [receipt, setReceipt] = useState(null);
+  const [finishModal, setFinishModal] = useState(false);
+  const [usePlainEditor, setUsePlainEditor] = useState(false);
   const [error, setError] = useState("");
+
   const finalizedRef = useRef(false);
   const wasFullscreenRef = useRef(Boolean(document.fullscreenElement));
-  const saveTimerRef = useRef(null);
-  const lastBoundedSaveRef = useRef(Date.now());
-  const attemptRef = useRef(null);
-  attemptRef.current = attempt;
+  const saveTimersRef = useRef({});
+  const lastBoundedSaveRef = useRef({});
+  const answersRef = useRef({});
+  answersRef.current = answers;
 
   useEffect(() => {
     let active = true;
@@ -247,7 +269,10 @@ export function StrictExamPage() {
       }
     }
     init();
-    return () => { active = false; };
+    return () => {
+      active = false;
+      Object.values(saveTimersRef.current).forEach(clearTimeout);
+    };
   }, [testId]);
 
   const sendStrictEvent = useCallback(
@@ -318,37 +343,48 @@ export function StrictExamPage() {
     };
   }, [attempt?.state, sendStrictEvent]);
 
+  const sendHeartbeat = useCallback(async () => {
+    if (finalizedRef.current) return;
+    try {
+      const res = await apiRequest(`/api/exams/${testId}/heartbeat`, { method: "POST" });
+      if (res.state !== "active") {
+        finalizedRef.current = true;
+        const rec = await apiRequest(`/api/exams/${testId}/receipt`).catch(() => null);
+        if (rec) setReceipt(rec.receipt);
+        setAttempt((prev) => (prev ? { ...prev, state: res.state, finalize_reason: res.finalize_reason } : prev));
+      } else {
+        setRemaining(res.remaining_seconds);
+      }
+    } catch {
+      setSaveState("retry");
+      setSaveLabel("Offline — pending confirmation");
+    }
+  }, [testId]);
+
   // Server heartbeat every 10s + countdown display synced to server
   useEffect(() => {
     if (!attempt || attempt.state !== "active" || finalizedRef.current) return;
     const tick = setInterval(() => {
-      setRemaining((r) => (r != null && r > 0 ? r - 1 : r));
-    }, 1000);
-    const hb = setInterval(async () => {
-      if (finalizedRef.current) return;
-      try {
-        const res = await apiRequest(`/api/exams/${testId}/heartbeat`, { method: "POST" });
-        if (res.state !== "active") {
-          finalizedRef.current = true;
-          const rec = await apiRequest(`/api/exams/${testId}/receipt`).catch(() => null);
-          if (rec) setReceipt(rec.receipt);
-          setAttempt((prev) => (prev ? { ...prev, state: res.state, finalize_reason: res.finalize_reason } : prev));
-        } else {
-          setRemaining(res.remaining_seconds);
+      setRemaining((r) => {
+        if (r == null) return r;
+        if (r <= 1) {
+          sendHeartbeat();
+          return 0;
         }
-      } catch {
-        setSaveLabel("Offline — pending confirmation");
-      }
-    }, 10000);
+        return r - 1;
+      });
+    }, 1000);
+    const hb = setInterval(sendHeartbeat, 10000);
     return () => {
       clearInterval(tick);
       clearInterval(hb);
     };
-  }, [attempt?.state, testId]);
+  }, [attempt?.state, sendHeartbeat]);
 
   const flushSave = useCallback(
     async (pid, nextEntry) => {
-      if (finalizedRef.current) return;
+      if (finalizedRef.current || !nextEntry) return;
+      setSaveState("saving");
       setSaveLabel("Saving…");
       try {
         const res = await apiRequest(`/api/exams/${testId}/answers`, {
@@ -364,14 +400,16 @@ export function StrictExamPage() {
           ...prev,
           [pid]: { ...prev[pid], revision: res.saved.revision },
         }));
+        setSaveState("saved");
         setSaveLabel(`Last saved ${new Date(res.saved.saved_at).toLocaleTimeString()}`);
-        lastBoundedSaveRef.current = Date.now();
+        lastBoundedSaveRef.current[pid] = Date.now();
       } catch (err) {
         if (err.code === "attempt_finalized" || err.code === "time_expired") {
           finalizedRef.current = true;
           const rec = await apiRequest(`/api/exams/${testId}/receipt`).catch(() => null);
           if (rec) setReceipt(rec.receipt);
         } else {
+          setSaveState("retry");
           setSaveLabel("Save failed — retrying");
         }
       }
@@ -381,21 +419,36 @@ export function StrictExamPage() {
 
   function updateAnswer(pid, patch) {
     if (finalizedRef.current) return;
-    setAnswers((prev) => {
-      const nextEntry = { ...prev[pid], ...patch };
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      if (Date.now() - lastBoundedSaveRef.current > 8000) {
-        flushSave(pid, nextEntry);
-      } else {
-        saveTimerRef.current = setTimeout(() => flushSave(pid, nextEntry), 900);
-      }
-      return { ...prev, [pid]: nextEntry };
-    });
+    const nextEntry = { ...(answersRef.current[pid] || { language: "python", source: "", revision: 0 }), ...patch };
+    answersRef.current = { ...answersRef.current, [pid]: nextEntry };
+    setAnswers((prev) => ({ ...prev, [pid]: nextEntry }));
+
+    if (saveTimersRef.current[pid]) clearTimeout(saveTimersRef.current[pid]);
+    const lastTs = lastBoundedSaveRef.current[pid] || 0;
+    if (lastTs > 0 && Date.now() - lastTs > 8000) {
+      flushSave(pid, nextEntry);
+    } else {
+      saveTimersRef.current[pid] = setTimeout(() => {
+        delete saveTimersRef.current[pid];
+        flushSave(pid, answersRef.current[pid]);
+      }, 650);
+    }
   }
 
-  async function handleFinish() {
-    if (!window.confirm("Finish and submit your test now? No further edits will be allowed.")) return;
+  function switchQuestion(nextIdx) {
+    const curQ = attempt?.questions?.[activeIdx];
+    if (curQ && saveTimersRef.current[curQ.problem_id]) {
+      clearTimeout(saveTimersRef.current[curQ.problem_id]);
+      delete saveTimersRef.current[curQ.problem_id];
+      flushSave(curQ.problem_id, answersRef.current[curQ.problem_id]);
+    }
+    setActiveIdx(nextIdx);
+  }
+
+  async function confirmFinish() {
+    setFinishModal(false);
     finalizedRef.current = true;
+    Object.values(saveTimersRef.current).forEach(clearTimeout);
     try {
       const res = await apiRequest(`/api/exams/${testId}/finish`, { method: "POST" });
       setReceipt(res.receipt);
@@ -408,7 +461,7 @@ export function StrictExamPage() {
   if (receipt) {
     return (
       <div style={{ maxWidth: 600, margin: "48px auto", padding: 20 }}>
-        <section className="cz-card">
+        <section className="cz-card cz-modal-anim">
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
             {receipt.reason === "manual_finish" ? <CheckCircle2 color="#16a34a" size={24} /> : <AlertTriangle color="#d97706" size={24} />}
             <h1 style={{ fontSize: "1.35rem", fontWeight: 700 }}>Exam Attempt Finalized</h1>
@@ -428,12 +481,29 @@ export function StrictExamPage() {
     );
   }
 
-  if (!attempt) return <div className="cz-card cz-empty" style={{ margin: 24 }}>{error || "Starting strict exam session…"}</div>;
+  if (!attempt) {
+    return (
+      <div className="cz-auth-page">
+        <div className="cz-card cz-guard-card" style={{ maxWidth: 460 }}>
+          {error ? (
+            <>
+              <h1 style={{ fontSize: "1.25rem", fontWeight: 700 }}>Cannot start exam</h1>
+              <p style={{ color: "var(--cz-text-secondary)" }}>{error}</p>
+              <Link to="/" className="cz-btn cz-btn-primary">Back to Dashboard</Link>
+            </>
+          ) : (
+            <SkeletonRows count={3} />
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const q = attempt.questions[activeIdx];
   const curAns = answers[q.problem_id] || { language: "python", source: "", revision: 0 };
   const mins = Math.floor((remaining ?? 0) / 60);
   const secs = (remaining ?? 0) % 60;
+  const urgent = remaining != null && remaining <= 120;
 
   return (
     <div className="cz-workspace">
@@ -441,23 +511,30 @@ export function StrictExamPage() {
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <strong>{attempt.test_title}</strong>
           <span className="cz-badge cz-badge-warning">Strict Mode</span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontFamily: "var(--cz-font-mono)", fontWeight: 700 }}>
+          <span
+            className={`cz-badge ${urgent ? "cz-badge-danger" : "cz-badge-info"}`}
+            style={{ fontFamily: "var(--cz-font-mono)", fontWeight: 700, fontSize: "0.85rem" }}
+          >
             <Clock size={14} /> {String(mins).padStart(2, "0")}:{String(secs).padStart(2, "0")}
           </span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)" }}>{saveLabel}</span>
-          <button type="button" className="cz-btn cz-btn-primary cz-btn-sm" onClick={handleFinish}>Finish Test</button>
+          {saveLabel && (
+            <span className={`cz-save-pill ${saveState !== "idle" ? saveState : ""}`} role="status">
+              {saveLabel}
+            </span>
+          )}
+          <button type="button" className="cz-btn cz-btn-primary cz-btn-sm" onClick={() => setFinishModal(true)}>Finish Test</button>
         </div>
       </header>
 
-      <div style={{ display: "flex", gap: 8, padding: "8px 16px", background: "var(--cz-surface)", borderBottom: "1px solid var(--cz-border)" }}>
+      <div style={{ display: "flex", gap: 8, padding: "8px 16px", background: "var(--cz-surface)", borderBottom: "1px solid var(--cz-border)", flexWrap: "wrap" }}>
         {attempt.questions.map((item, idx) => (
           <button
             key={item.problem_id}
             type="button"
             className={`cz-btn cz-btn-sm ${idx === activeIdx ? "cz-btn-primary" : "cz-btn-secondary"}`}
-            onClick={() => setActiveIdx(idx)}
+            onClick={() => switchQuestion(idx)}
           >
             Q{idx + 1}. {item.title} ({item.marks}m)
           </button>
@@ -467,7 +544,9 @@ export function StrictExamPage() {
       <div className="cz-ws-body">
         <section className="cz-ws-left" style={{ width: "42%" }}>
           <h1 style={{ fontSize: "1.2rem", fontWeight: 700 }}>{q.title}</h1>
-          <p style={{ marginTop: 10, whiteSpace: "pre-wrap", fontSize: "0.9rem" }}>{q.statement}</p>
+          <p style={{ marginTop: 10, whiteSpace: "pre-wrap", fontSize: "0.9rem" }}>
+            <InlineCodeText text={q.statement} />
+          </p>
           <div className="cz-alert cz-alert-info" style={{ marginTop: 12 }}>
             <div>
               Java requirement: public class <code>Main</code>. Every question starts blank.
@@ -482,48 +561,87 @@ export function StrictExamPage() {
 
         <section className="cz-ws-right">
           <div className="cz-editor-toolbar">
-            <select
-              className="cz-select"
-              style={{ width: 140, padding: "5px 10px" }}
-              value={curAns.language}
-              onChange={(e) => updateAnswer(q.problem_id, { language: e.target.value })}
-            >
-              {(q.allowed_languages || ["python", "c", "cpp", "java"]).map((l) => (
-                <option key={l} value={l}>{l.toUpperCase()}</option>
-              ))}
-            </select>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <select
+                className="cz-select"
+                style={{ width: 130, padding: "5px 10px" }}
+                value={curAns.language}
+                onChange={(e) => updateAnswer(q.problem_id, { language: e.target.value })}
+              >
+                {(q.allowed_languages || ["python", "c", "cpp", "java"]).map((l) => (
+                  <option key={l} value={l}>{l.toUpperCase()}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="cz-btn cz-btn-secondary cz-btn-sm"
+                aria-pressed={usePlainEditor}
+                onClick={() => setUsePlainEditor((v) => !v)}
+              >
+                {usePlainEditor ? "Monaco Editor" : "Plain Textarea"}
+              </button>
+            </div>
             <span style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)" }}>
               Copy/cut/paste, suggestions & snippets disabled in strict mode
             </span>
           </div>
           <div className="cz-editor-area">
-            <Suspense fallback={<textarea value={curAns.source} onChange={(e) => updateAnswer(q.problem_id, { source: e.target.value })} style={{ width: "100%", height: "100%", border: "none", padding: 14, fontFamily: "var(--cz-font-mono)" }} />}>
-              <MonacoEditor
-                height="100%"
-                language={curAns.language === "cpp" ? "cpp" : curAns.language}
+            {usePlainEditor ? (
+              <textarea
+                aria-label="Exam source code editor"
                 value={curAns.source}
-                onChange={(val) => updateAnswer(q.problem_id, { source: val ?? "" })}
-                onMount={(editor, monaco) => {
-                  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyC, () => sendStrictEvent("clipboard_blocked"));
-                  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyX, () => sendStrictEvent("clipboard_blocked"));
-                  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyV, () => sendStrictEvent("clipboard_blocked"));
-                }}
-                options={{
-                  minimap: { enabled: false },
-                  quickSuggestions: false,
-                  suggestOnTriggerCharacters: false,
-                  snippetSuggestions: "none",
-                  wordBasedSuggestions: "off",
-                  contextmenu: false,
-                  dragAndDrop: false,
-                  fontSize: 14,
-                  automaticLayout: true,
+                onChange={(e) => updateAnswer(q.problem_id, { source: e.target.value })}
+                spellCheck={false}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  border: "none",
+                  padding: 14,
+                  fontFamily: "var(--cz-font-mono)",
+                  fontSize: "0.9rem",
+                  resize: "none",
+                  outline: "none",
                 }}
               />
-            </Suspense>
+            ) : (
+              <Suspense fallback={<textarea value={curAns.source} onChange={(e) => updateAnswer(q.problem_id, { source: e.target.value })} style={{ width: "100%", height: "100%", border: "none", padding: 14, fontFamily: "var(--cz-font-mono)" }} />}>
+                <MonacoEditor
+                  height="100%"
+                  language={curAns.language === "cpp" ? "cpp" : curAns.language}
+                  value={curAns.source}
+                  onChange={(val) => updateAnswer(q.problem_id, { source: val ?? "" })}
+                  onMount={(editor, monaco) => {
+                    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyC, () => sendStrictEvent("clipboard_blocked"));
+                    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyX, () => sendStrictEvent("clipboard_blocked"));
+                    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyV, () => sendStrictEvent("clipboard_blocked"));
+                  }}
+                  options={{
+                    minimap: { enabled: false },
+                    quickSuggestions: false,
+                    suggestOnTriggerCharacters: false,
+                    snippetSuggestions: "none",
+                    wordBasedSuggestions: "off",
+                    contextmenu: false,
+                    dragAndDrop: false,
+                    fontSize: 14,
+                    automaticLayout: true,
+                    smoothScrolling: true,
+                  }}
+                />
+              </Suspense>
+            )}
           </div>
         </section>
       </div>
+
+      <ConfirmModal
+        open={finishModal}
+        title="Finish Examination"
+        message="Finish and submit your test now? All answers will be frozen immediately and no further edits will be allowed."
+        confirmLabel="Finish & Submit"
+        onConfirm={confirmFinish}
+        onCancel={() => setFinishModal(false)}
+      />
     </div>
   );
 }

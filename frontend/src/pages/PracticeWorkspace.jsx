@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, CheckCircle2, Play, RotateCcw, Send, AlertCircle } from "lucide-react";
+import { AlertCircle, ArrowLeft, Check, CheckCircle2, Copy, Play, RotateCcw, Save, Send } from "lucide-react";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { ConfirmModal, InlineCodeText, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
 
 const MonacoEditor = lazy(() => import("@monaco-editor/react"));
 
@@ -23,6 +24,7 @@ const MONACO_LANG_MAP = {
 export default function PracticeWorkspace() {
   const { id } = useParams();
   const { user, runnerConfigured } = useAuth();
+  const toast = useToast();
   const [problem, setProblem] = useState(null);
   const [language, setLanguage] = useState("python");
   // Blank start guarantee: ALWAYS empty string initially (zero source characters).
@@ -35,11 +37,18 @@ export default function PracticeWorkspace() {
   const [usePlainEditor, setUsePlainEditor] = useState(false);
   const [splitPct, setSplitPct] = useState(44);
   const [busyAction, setBusyAction] = useState("");
+  const [clearModalOpen, setClearModalOpen] = useState(false);
+  const [copiedIdx, setCopiedIdx] = useState(-1);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+
   const saveTimerRef = useRef(null);
   const revRef = useRef(0);
+  const sourceRef = useRef("");
+  const ctxRef = useRef({ id, language });
   revRef.current = revision;
+  sourceRef.current = source;
+  ctxRef.current = { id, language };
 
   // Load problem metadata (public fields only — never hidden tests).
   useEffect(() => {
@@ -70,8 +79,12 @@ export default function PracticeWorkspace() {
     };
   }, [id]);
 
-  // Load ONLY the current user's saved draft for this exact (problem, language).
+  // Cancel any pending debounced save immediately on problem/language switch so drafts never cross-contaminate.
   useEffect(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     let active = true;
     async function loadDraft() {
       setSource("");
@@ -93,11 +106,15 @@ export default function PracticeWorkspace() {
     loadDraft();
     return () => {
       active = false;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
     };
   }, [id, language, user]);
 
   const persistDraft = useCallback(
-    async (text, baseRev) => {
+    async (text, baseRev, targetId = ctxRef.current.id, targetLang = ctxRef.current.language) => {
       if (!user) return;
       setSaveState("saving");
       try {
@@ -106,42 +123,67 @@ export default function PracticeWorkspace() {
           body: {
             context_type: "practice",
             context_id: "global",
-            problem_id: id,
-            language,
+            problem_id: targetId,
+            language: targetLang,
             source: text,
             base_revision: baseRev,
           },
         });
+        // Ignore stale response if user switched language/problem mid-flight.
+        if (ctxRef.current.id !== targetId || ctxRef.current.language !== targetLang) return;
         setRevision(res.draft.revision);
         setSaveState("saved");
       } catch (err) {
+        if (ctxRef.current.id !== targetId || ctxRef.current.language !== targetLang) return;
         if (err.code === "stale_revision" && err.data?.current_revision !== undefined) {
           setRevision(err.data.current_revision);
         }
         setSaveState("retry");
       }
     },
-    [id, language, user]
+    [user]
   );
+
+  // Ctrl+S / Cmd+S immediate draft save shortcut
+  useEffect(() => {
+    function onKeyDown(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (user) {
+          if (saveTimerRef.current) {
+            clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = null;
+          }
+          persistDraft(sourceRef.current, revRef.current, ctxRef.current.id, ctxRef.current.language);
+          toast.info("Saving draft…", 1800);
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [user, persistDraft, toast]);
 
   function handleCodeChange(nextVal) {
     const val = nextVal ?? "";
     setSource(val);
     if (!user) return;
     setSaveState("saving");
+    const targetId = ctxRef.current.id;
+    const targetLang = ctxRef.current.language;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
-      persistDraft(val, revRef.current);
+      persistDraft(val, revRef.current, targetId, targetLang);
     }, 650);
   }
 
-  async function handleClearDraft() {
-    if (!window.confirm("Clear all code in this draft for the selected language? This cannot be undone.")) {
+  async function confirmClearDraft() {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    setClearModalOpen(false);
+    setSource("");
+    if (!user) {
+      toast.info("Editor cleared.");
       return;
     }
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    setSource("");
-    if (!user) return;
     try {
       await apiRequest(
         `/api/drafts?context_type=practice&context_id=global&problem_id=${id}&language=${language}`,
@@ -149,8 +191,20 @@ export default function PracticeWorkspace() {
       );
       setRevision(0);
       setSaveState("idle");
+      toast.success(`Cleared ${LANG_LABELS[language] || language} draft.`);
     } catch {
       setSaveState("retry");
+      toast.error("Could not clear saved draft on server.");
+    }
+  }
+
+  async function copySample(text, idx) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx(-1), 1500);
+    } catch {
+      toast.warning("Copy blocked by browser.");
     }
   }
 
@@ -168,7 +222,11 @@ export default function PracticeWorkspace() {
 
   async function handleRun() {
     if (!user) {
-      setError("Sign in to run or submit code.");
+      toast.warning("Sign in to run or submit code.");
+      return;
+    }
+    if (!source.trim()) {
+      toast.warning("Write a program before running.");
       return;
     }
     setBusyAction("run");
@@ -183,6 +241,7 @@ export default function PracticeWorkspace() {
       await pollRun(res.job_id);
     } catch (err) {
       setError(err.message);
+      toast.error(err.message);
     } finally {
       setBusyAction("");
     }
@@ -201,7 +260,11 @@ export default function PracticeWorkspace() {
 
   async function handleSubmit() {
     if (!user) {
-      setError("Sign in to submit code for grading.");
+      toast.warning("Sign in to submit code for grading.");
+      return;
+    }
+    if (!source.trim()) {
+      toast.warning("Write a program before submitting.");
       return;
     }
     setBusyAction("submit");
@@ -218,6 +281,7 @@ export default function PracticeWorkspace() {
       await pollSubmission(res.submission.id);
     } catch (err) {
       setError(err.message);
+      toast.error(err.message);
     } finally {
       setBusyAction("");
     }
@@ -225,11 +289,13 @@ export default function PracticeWorkspace() {
 
   function startSplitDrag(e) {
     e.preventDefault();
+    document.body.style.cursor = "col-resize";
     const onMove = (ev) => {
       const pct = (ev.clientX / window.innerWidth) * 100;
       setSplitPct(Math.max(25, Math.min(70, pct)));
     };
     const onUp = () => {
+      document.body.style.cursor = "";
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -237,8 +303,26 @@ export default function PracticeWorkspace() {
     window.addEventListener("mouseup", onUp);
   }
 
-  if (loading) return <div className="cz-card cz-empty" style={{ margin: 24 }}>Loading workspace…</div>;
-  if (!problem) return <div className="cz-card cz-empty" style={{ margin: 24 }}>{error || "Problem not found."}</div>;
+  const lineCount = source ? source.split("\n").length : 0;
+
+  if (loading) {
+    return (
+      <div className="cz-workspace" style={{ padding: 24 }}>
+        <div className="cz-card"><SkeletonRows count={5} /></div>
+      </div>
+    );
+  }
+  if (!problem) {
+    return (
+      <div className="cz-auth-page">
+        <div className="cz-card cz-guard-card" style={{ maxWidth: 460 }}>
+          <h1 style={{ fontSize: "1.3rem", fontWeight: 700 }}>Problem unavailable</h1>
+          <p style={{ color: "var(--cz-text-secondary)" }}>{error || "Problem not found."}</p>
+          <Link to="/problems" className="cz-btn cz-btn-primary">Back to Problem Library</Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="cz-workspace">
@@ -253,23 +337,21 @@ export default function PracticeWorkspace() {
           <span className={`cz-badge cz-badge-${problem.difficulty}`}>{problem.difficulty}</span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {user && (
-            <span
-              role="status"
-              style={{
-                fontSize: "0.78rem",
-                color: saveState === "retry" ? "var(--cz-danger)" : "var(--cz-text-muted)",
-              }}
-            >
-              {saveState === "saving" && "Saving…"}
-              {saveState === "saved" && `Saved (rev ${revision})`}
+            <>
+              {saveState === "saving" && <span className="cz-save-pill saving" role="status">Saving…</span>}
+              {saveState === "saved" && <span className="cz-save-pill saved" role="status"><Save size={12} /> Saved (rev {revision})</span>}
               {saveState === "retry" && (
-                <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => persistDraft(source, revRef.current)}>
+                <button
+                  type="button"
+                  className="cz-btn cz-btn-danger cz-btn-sm"
+                  onClick={() => persistDraft(source, revRef.current, ctxRef.current.id, ctxRef.current.language)}
+                >
                   Retry Save
                 </button>
               )}
-            </span>
+            </>
           )}
           <button
             type="button"
@@ -297,9 +379,9 @@ export default function PracticeWorkspace() {
           {!runnerConfigured && (
             <div className="cz-alert cz-alert-warning" style={{ marginBottom: 14 }}>
               <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              <span>
+              <div>
                 Execution is currently unavailable because no isolated runner endpoint (<code>RUNNER_URL</code>) is configured. Draft saving still works normally.
-              </span>
+              </div>
             </div>
           )}
           {error && <div className="cz-alert cz-alert-error" role="alert" style={{ marginBottom: 14 }}>{error}</div>}
@@ -311,7 +393,9 @@ export default function PracticeWorkspace() {
             <span>Memory: {problem.memory_limit_mb} MB</span>
           </div>
 
-          <p style={{ whiteSpace: "pre-wrap", fontSize: "0.92rem", color: "var(--cz-text)" }}>{problem.statement}</p>
+          <p style={{ whiteSpace: "pre-wrap", fontSize: "0.92rem", color: "var(--cz-text)" }}>
+            <InlineCodeText text={problem.statement} />
+          </p>
 
           <div className="cz-alert cz-alert-info" style={{ marginTop: 14 }}>
             <div>
@@ -335,7 +419,17 @@ export default function PracticeWorkspace() {
           <h2 style={{ fontSize: "0.92rem", fontWeight: 700, marginTop: 18 }}>Examples</h2>
           {(problem.sample_cases || []).map((c, idx) => (
             <div key={idx} style={{ marginTop: 10 }}>
-              <strong style={{ fontSize: "0.82rem" }}>Sample {idx + 1}</strong>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: "0.82rem" }}>Sample {idx + 1}</strong>
+                <button
+                  type="button"
+                  className="cz-btn cz-btn-secondary cz-btn-sm"
+                  style={{ padding: "3px 8px", fontSize: "0.75rem" }}
+                  onClick={() => copySample(c.input, idx)}
+                >
+                  {copiedIdx === idx ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy input</>}
+                </button>
+              </div>
               <div className="cz-sample-box">
                 <div><strong>Input:</strong>{"\n"}{c.input}</div>
                 <div style={{ marginTop: 8 }}><strong>Output:</strong>{"\n"}{c.output}</div>
@@ -360,7 +454,7 @@ export default function PracticeWorkspace() {
 
         <section className="cz-ws-right" aria-label="Code editor and console">
           <div className="cz-editor-toolbar">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <label htmlFor="practice-lang" className="sr-only">Language</label>
               <select
                 id="practice-lang"
@@ -376,12 +470,16 @@ export default function PracticeWorkspace() {
               <button
                 type="button"
                 className="cz-btn cz-btn-secondary cz-btn-sm"
+                aria-pressed={usePlainEditor}
                 onClick={() => setUsePlainEditor((v) => !v)}
               >
                 {usePlainEditor ? "Use Monaco Editor" : "Plain Textarea Fallback"}
               </button>
+              <span style={{ fontSize: "0.75rem", color: "var(--cz-text-muted)", fontFamily: "var(--cz-font-mono)" }}>
+                {source.length} chars · {lineCount} {lineCount === 1 ? "line" : "lines"}
+              </span>
             </div>
-            <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={handleClearDraft}>
+            <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => setClearModalOpen(true)}>
               <RotateCcw size={13} /> Clear Draft
             </button>
           </div>
@@ -404,6 +502,7 @@ export default function PracticeWorkspace() {
                   fontSize: "0.9rem",
                   resize: "none",
                   outline: "none",
+                  lineHeight: 1.55,
                 }}
               />
             ) : (
@@ -427,6 +526,7 @@ export default function PracticeWorkspace() {
                     fontSize: 14,
                     automaticLayout: true,
                     scrollBeyondLastLine: false,
+                    smoothScrolling: true,
                   }}
                 />
               </Suspense>
@@ -487,6 +587,16 @@ export default function PracticeWorkspace() {
           </div>
         </section>
       </div>
+
+      <ConfirmModal
+        open={clearModalOpen}
+        title="Clear Draft"
+        message={`Clear all code in your ${LANG_LABELS[language] || language} draft for "${problem.title}"? This cannot be undone.`}
+        confirmLabel="Clear Draft"
+        danger
+        onConfirm={confirmClearDraft}
+        onCancel={() => setClearModalOpen(false)}
+      />
     </div>
   );
 }

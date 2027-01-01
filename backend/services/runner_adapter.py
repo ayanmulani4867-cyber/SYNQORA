@@ -129,8 +129,11 @@ class RunnerAdapter:
                 and pattern.search(str(item.get("name", "")).strip())
             ]
             if candidates:
-                # Prefer highest id/version name among matching installed toolchains.
-                candidates.sort(key=lambda x: str(x.get("name", "")), reverse=True)
+                # Prefer highest numeric compiler version among matching installed toolchains.
+                candidates.sort(
+                    key=lambda x: tuple(int(n) for n in re.findall(r"\d+", str(x.get("name", "")))),
+                    reverse=True,
+                )
                 chosen = candidates[0]
                 resolved[key] = {
                     "id": chosen["id"],

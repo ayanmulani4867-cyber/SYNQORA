@@ -284,15 +284,46 @@ def get_submission(user: dict[str, Any], submission_id: str) -> tuple[dict[str, 
     return {"submission": serialize_submission(doc)}, 200
 
 
-def list_user_submissions(user: dict[str, Any], problem_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+def list_user_submissions(
+    user: dict[str, Any],
+    problem_id: str | None = None,
+    verdict: str | None = None,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
     db = get_db()
     query: dict[str, Any] = {"user_id": user["_id"], "scope": "practice"}
     if problem_id:
         oid = parse_object_id(problem_id)
         if oid:
             query["problem_id"] = oid
-    docs = db.submissions.find(query).sort("received_at", -1).limit(min(100, max(1, limit)))
-    return [serialize_submission(d, include_source=False) for d in docs]
+    if verdict and verdict.strip().lower() in {
+        "accepted",
+        "wrong_answer",
+        "compile_error",
+        "runtime_error",
+        "timeout",
+        "memory_limit",
+        "infra_error",
+        "queued",
+    }:
+        v = verdict.strip().lower()
+        if v == "queued":
+            query["status"] = {"$in": ["queued", "grading"]}
+        else:
+            query["verdict"] = v
+    docs = list(db.submissions.find(query).sort("received_at", -1).limit(min(100, max(1, limit))))
+    prob_ids = list({d["problem_id"] for d in docs if d.get("problem_id")})
+    title_map = (
+        {p["_id"]: p["title"] for p in db.problems.find({"_id": {"$in": prob_ids}}, {"title": 1})}
+        if prob_ids
+        else {}
+    )
+    items = []
+    for d in docs:
+        entry = serialize_submission(d, include_source=False)
+        entry["problem_title"] = title_map.get(d.get("problem_id"), "Problem")
+        items.append(entry)
+    return items
 
 
 def process_grading_job(db, job_key: str, worker_name: str, lease_seconds: int = 60, runner: RunnerAdapter | None = None) -> str:

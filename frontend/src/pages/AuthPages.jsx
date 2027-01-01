@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Eye, EyeOff } from "lucide-react";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { useToast } from "../components/UiHelpers.jsx";
 
 function AuthShell({ title, subtitle, children }) {
   return (
     <div className="cz-auth-page">
-      <div className="cz-auth-card">
+      <div className="cz-auth-card cz-modal-anim">
         <Link to="/" className="cz-brand" style={{ padding: 0, height: "auto", marginBottom: 18 }}>
           <span className="cz-brand-badge" aria-hidden="true">
             &lt;/&gt;
@@ -25,8 +27,35 @@ function AuthShell({ title, subtitle, children }) {
   );
 }
 
+function PasswordInput({ id, value, onChange, autoComplete = "current-password", placeholder = "" }) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="cz-pw-wrap">
+      <input
+        id={id}
+        type={show ? "text" : "password"}
+        autoComplete={autoComplete}
+        className="cz-input"
+        placeholder={placeholder}
+        value={value}
+        onChange={onChange}
+        required
+      />
+      <button
+        type="button"
+        className="cz-pw-toggle"
+        aria-label={show ? "Hide password" : "Show password"}
+        onClick={() => setShow((v) => !v)}
+      >
+        {show ? <EyeOff size={16} /> : <Eye size={16} />}
+      </button>
+    </div>
+  );
+}
+
 export function LoginPage() {
   const { login } = useAuth();
+  const toast = useToast();
   const navigate = useNavigate();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -38,7 +67,8 @@ export function LoginPage() {
     setError("");
     setBusy(true);
     try {
-      await login(identifier, password);
+      const user = await login(identifier.trim(), password);
+      toast.success(`Welcome back, ${user.display_name || user.username}`);
       navigate("/");
     } catch (err) {
       setError(err.message);
@@ -60,19 +90,17 @@ export function LoginPage() {
             className="cz-input"
             value={identifier}
             onChange={(e) => setIdentifier(e.target.value)}
+            autoFocus
             required
           />
         </div>
         <div className="cz-field">
           <label htmlFor="login-pw">Password</label>
-          <input
+          <PasswordInput
             id="login-pw"
-            type="password"
             autoComplete="current-password"
-            className="cz-input"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            required
           />
         </div>
         <button type="submit" className="cz-btn cz-btn-primary" disabled={busy}>
@@ -88,6 +116,7 @@ export function LoginPage() {
 }
 
 export function RegisterPage() {
+  const toast = useToast();
   const navigate = useNavigate();
   const [form, setForm] = useState({
     full_name: "",
@@ -106,6 +135,7 @@ export function RegisterPage() {
     setBusy(true);
     try {
       await apiRequest("/api/auth/register", { method: "POST", body: form });
+      toast.success("Verification code sent to your email.");
       navigate(`/verify?email=${encodeURIComponent(form.email)}`);
     } catch (err) {
       setError(err.message);
@@ -132,7 +162,9 @@ export function RegisterPage() {
         </div>
         {form.role === "faculty" && (
           <div className="cz-alert cz-alert-info">
-            After email verification, faculty accounts remain pending until an administrator approves classroom test creation.
+            <div>
+              After email verification, faculty accounts remain pending until an administrator approves classroom test creation.
+            </div>
           </div>
         )}
         <div className="cz-field">
@@ -150,6 +182,7 @@ export function RegisterPage() {
           <input
             id="reg-user"
             className="cz-input"
+            placeholder="letters, digits, '.', '_' or '-'"
             value={form.username}
             onChange={(e) => setForm({ ...form, username: e.target.value })}
             required
@@ -167,14 +200,22 @@ export function RegisterPage() {
           />
         </div>
         <div className="cz-field">
-          <label htmlFor="reg-pw">Password (8+ chars, letter & number)</label>
+          <label htmlFor="reg-dept">Department (optional)</label>
           <input
-            id="reg-pw"
-            type="password"
+            id="reg-dept"
             className="cz-input"
+            placeholder="e.g., CSE"
+            value={form.department}
+            onChange={(e) => setForm({ ...form, department: e.target.value })}
+          />
+        </div>
+        <div className="cz-field">
+          <label htmlFor="reg-pw">Password (8+ chars, letter & number)</label>
+          <PasswordInput
+            id="reg-pw"
+            autoComplete="new-password"
             value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })}
-            required
           />
         </div>
         <button type="submit" className="cz-btn cz-btn-primary" disabled={busy}>
@@ -190,11 +231,20 @@ export function RegisterPage() {
 
 export function VerifyOtpPage() {
   const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const toast = useToast();
   const [email, setEmail] = useState(params.get("email") || "");
   const [code, setCode] = useState("");
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [cooldown, setCooldown] = useState(params.get("email") ? 60 : 0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
 
   async function onVerify(e) {
     e.preventDefault();
@@ -204,9 +254,11 @@ export function VerifyOtpPage() {
     try {
       const res = await apiRequest("/api/auth/verify", {
         method: "POST",
-        body: { email, code },
+        body: { email: email.trim(), code },
       });
       setMsg(res.message);
+      toast.success("Email verified! Redirecting to Sign In…");
+      setTimeout(() => navigate("/login"), 1200);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -218,8 +270,10 @@ export function VerifyOtpPage() {
     setError("");
     setMsg("");
     try {
-      const res = await apiRequest("/api/auth/resend", { method: "POST", body: { email } });
+      const res = await apiRequest("/api/auth/resend", { method: "POST", body: { email: email.trim() } });
       setMsg(res.message);
+      setCooldown(res.resend_cooldown_seconds || 60);
+      toast.info("If pending, a new verification code was sent.");
     } catch (err) {
       setError(err.message);
     }
@@ -244,17 +298,23 @@ export function VerifyOtpPage() {
             value={code}
             onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, "").slice(0, 6))}
             required
-            style={{ fontFamily: "var(--cz-font-mono)", fontSize: "1.2rem", letterSpacing: "0.2em", textAlign: "center" }}
+            autoFocus
+            style={{ fontFamily: "var(--cz-font-mono)", fontSize: "1.2rem", letterSpacing: "0.24em", textAlign: "center" }}
           />
         </div>
-        <button type="submit" className="cz-btn cz-btn-primary" disabled={busy}>
+        <button type="submit" className="cz-btn cz-btn-primary" disabled={busy || code.length !== 6}>
           {busy ? "Verifying…" : "Verify Email"}
         </button>
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem" }}>
-          <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={onResend}>
-            Resend Code
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.85rem" }}>
+          <button
+            type="button"
+            className="cz-btn cz-btn-secondary cz-btn-sm"
+            disabled={cooldown > 0 || !email.trim()}
+            onClick={onResend}
+          >
+            {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend Code"}
           </button>
-          <Link to="/login" style={{ alignSelf: "center" }}>Proceed to Sign In →</Link>
+          <Link to="/login">Proceed to Sign In →</Link>
         </div>
       </form>
     </AuthShell>
@@ -262,10 +322,13 @@ export function VerifyOtpPage() {
 }
 
 export function ForgotPasswordPage() {
+  const navigate = useNavigate();
+  const toast = useToast();
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [step, setStep] = useState(1);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
 
@@ -273,12 +336,15 @@ export function ForgotPasswordPage() {
     e.preventDefault();
     setError("");
     setMsg("");
+    setBusy(true);
     try {
-      const res = await apiRequest("/api/auth/forgot-password", { method: "POST", body: { email } });
+      const res = await apiRequest("/api/auth/forgot-password", { method: "POST", body: { email: email.trim() } });
       setMsg(res.message);
       setStep(2);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -286,14 +352,19 @@ export function ForgotPasswordPage() {
     e.preventDefault();
     setError("");
     setMsg("");
+    setBusy(true);
     try {
       const res = await apiRequest("/api/auth/reset-password", {
         method: "POST",
-        body: { email, code, new_password: newPassword },
+        body: { email: email.trim(), code, new_password: newPassword },
       });
       setMsg(res.message);
+      toast.success("Password updated! Sign in with your new password.");
+      setTimeout(() => navigate("/login"), 1200);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -310,16 +381,30 @@ export function ForgotPasswordPage() {
           <>
             <div className="cz-field">
               <label htmlFor="fp-code">6-Digit Code</label>
-              <input id="fp-code" maxLength={6} className="cz-input" value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, "").slice(0, 6))} required />
+              <input
+                id="fp-code"
+                inputMode="numeric"
+                maxLength={6}
+                className="cz-input"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, "").slice(0, 6))}
+                required
+                style={{ fontFamily: "var(--cz-font-mono)", letterSpacing: "0.2em", textAlign: "center" }}
+              />
             </div>
             <div className="cz-field">
               <label htmlFor="fp-pw">New Password</label>
-              <input id="fp-pw" type="password" className="cz-input" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required />
+              <PasswordInput
+                id="fp-pw"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+              />
             </div>
           </>
         )}
-        <button type="submit" className="cz-btn cz-btn-primary">
-          {step === 1 ? "Send Reset Code" : "Update Password"}
+        <button type="submit" className="cz-btn cz-btn-primary" disabled={busy}>
+          {busy ? "Please wait…" : step === 1 ? "Send Reset Code" : "Update Password"}
         </button>
         <Link to="/login" style={{ textAlign: "center", fontSize: "0.85rem" }}>Back to Sign In</Link>
       </form>

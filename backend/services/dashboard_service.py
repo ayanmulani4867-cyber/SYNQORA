@@ -352,11 +352,17 @@ def create_public_contest(admin_user: dict[str, Any], payload: dict[str, Any]) -
         return {"error": "Contest title must be at least 3 characters."}, 400
     from backend.services.test_service import _parse_iso_dt
     start_at = _parse_iso_dt(payload.get("start_at"))
-    duration = int(payload.get("duration_minutes", 90))
+    try:
+        duration = int(payload.get("duration_minutes", 90))
+    except (TypeError, ValueError):
+        return {"error": "Duration must be a valid integer number of minutes."}, 400
+    status_val = str(payload.get("status") or "scheduled").strip().lower()
+    if status_val not in {"scheduled", "live", "completed", "cancelled"}:
+        status_val = "scheduled"
     doc = {
         "title": title,
         "description": str(payload.get("description") or "").strip()[:500],
-        "status": str(payload.get("status") or "scheduled").strip().lower(),
+        "status": status_val,
         "start_at": start_at,
         "duration_minutes": max(10, min(720, duration)),
         "test_id": parse_object_id(payload.get("test_id")) if payload.get("test_id") else None,
@@ -380,14 +386,30 @@ def create_public_contest(admin_user: dict[str, Any], payload: dict[str, Any]) -
     }, 201
 
 
-def list_all_users(search: str = "", page: int = 1, limit: int = 25) -> dict[str, Any]:
+def delete_public_contest(admin_user: dict[str, Any], contest_id: str) -> tuple[dict[str, Any], int]:
+    oid = parse_object_id(contest_id)
+    if oid is None:
+        return {"error": "Contest not found."}, 404
+    db = get_db()
+    res = db.public_contests.find_one_and_delete({"_id": oid})
+    if not res:
+        return {"error": "Contest not found."}, 404
+    log_audit(db, admin_user["_id"], "admin.contest_deleted", "contest", oid, {"title": res.get("title", "")}, actor_role="admin")
+    return {"deleted": True}, 200
+
+
+def list_all_users(search: str = "", role: str = "", page: int = 1, limit: int = 25) -> dict[str, Any]:
     db = get_db()
     query: dict[str, Any] = {}
+    if role and role.strip().lower() in {"student", "faculty", "admin"}:
+        query["role"] = role.strip().lower()
     if search:
         import re
         pat = {"$regex": re.escape(search), "$options": "i"}
         query["$or"] = [{"email": pat}, {"username": pat}, {"full_name": pat}]
     total = db.users.count_documents(query)
-    skip = (max(1, page) - 1) * min(100, max(1, limit))
-    docs = list(db.users.find(query).sort("created_at", -1).skip(skip).limit(min(100, max(1, limit))))
-    return {"items": [public_user(d) for d in docs], "total": total, "page": page, "limit": limit}
+    safe_page = max(1, page)
+    safe_limit = min(100, max(1, limit))
+    skip = (safe_page - 1) * safe_limit
+    docs = list(db.users.find(query).sort("created_at", -1).skip(skip).limit(safe_limit))
+    return {"items": [public_user(d) for d in docs], "total": total, "page": safe_page, "limit": safe_limit}

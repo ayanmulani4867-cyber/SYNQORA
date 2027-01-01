@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   Award,
   BarChart3,
@@ -63,11 +63,13 @@ function getNavItems(user) {
 export default function AppShell({ children, onOpenJoinTest }) {
   const { user, logout, runnerConfigured } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const searchRef = useRef(null);
+  const rightRef = useRef(null);
 
   const navItems = getNavItems(user);
   const initials = (user?.display_name || user?.username || "G")
@@ -76,7 +78,27 @@ export default function AppShell({ children, onOpenJoinTest }) {
     .map((p) => p[0]?.toUpperCase() || "")
     .join("");
 
-  // Keyboard shortcut: Ctrl+K / Cmd+K focuses search bar; Escape closes drawers/popovers.
+  // Sync search bar on back/forward navigation to /problems?q=...
+  useEffect(() => {
+    if (location.pathname === "/problems") {
+      const q = new URLSearchParams(location.search).get("q") || "";
+      setSearchQuery(q);
+    }
+  }, [location.pathname, location.search]);
+
+  // Lock body scroll when mobile drawer is open
+  useEffect(() => {
+    if (drawerOpen) {
+      document.body.style.overflow = "hidden";
+    } else {
+      document.body.style.overflow = "";
+    }
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [drawerOpen]);
+
+  // Keyboard shortcuts + outside-click popover dismissal
   useEffect(() => {
     function onKeyDown(e) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -88,8 +110,18 @@ export default function AppShell({ children, onOpenJoinTest }) {
         setNotifOpen(false);
       }
     }
+    function onMouseDown(e) {
+      if (rightRef.current && !rightRef.current.contains(e.target)) {
+        setProfileOpen(false);
+        setNotifOpen(false);
+      }
+    }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onMouseDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onMouseDown);
+    };
   }, []);
 
   function handleSearchSubmit(e) {
@@ -107,14 +139,24 @@ export default function AppShell({ children, onOpenJoinTest }) {
 
   const notifications = [];
   if (user?.role === "faculty" && user?.faculty_status === "pending") {
-    notifications.push("Your faculty account is pending admin approval before teaching features unlock.");
+    notifications.push({
+      id: "fac-pending",
+      text: "Your faculty account is pending admin approval before teaching features unlock.",
+    });
   }
   if (!runnerConfigured) {
-    notifications.push("Code execution runner is not yet configured (practice & grading unavailable).");
+    notifications.push({
+      id: "runner-off",
+      text: "Code execution runner is not configured yet (RUNNER_URL unset). Draft saving works normally.",
+    });
   }
 
   return (
     <div className="cz-shell">
+      <a href="#main-content" className="cz-skip-link">
+        Skip to main content
+      </a>
+
       <div
         className={`cz-backdrop ${drawerOpen ? "open" : ""}`}
         aria-hidden="true"
@@ -211,7 +253,7 @@ export default function AppShell({ children, onOpenJoinTest }) {
             </form>
           </div>
 
-          <div className="cz-topbar-right">
+          <div className="cz-topbar-right" ref={rightRef}>
             {user?.role === "student" && onOpenJoinTest && (
               <button
                 type="button"
@@ -237,18 +279,18 @@ export default function AppShell({ children, onOpenJoinTest }) {
                 {notifications.length > 0 && <span className="cz-notif-dot" />}
               </button>
               {notifOpen && (
-                <div className="cz-popover" role="region" aria-label="Notifications">
+                <div className="cz-popover cz-modal-anim" role="region" aria-label="Notifications">
                   <div className="cz-popover-header">
                     <strong style={{ fontSize: "0.875rem" }}>Notifications</strong>
                   </div>
                   {notifications.length === 0 ? (
                     <p style={{ padding: "8px 10px", fontSize: "0.82rem", color: "var(--cz-text-muted)" }}>
-                      No new notifications.
+                      All clear — no new notifications.
                     </p>
                   ) : (
                     notifications.map((note, idx) => (
                       <p
-                        key={idx}
+                        key={note.id}
                         style={{
                           padding: "8px 10px",
                           fontSize: "0.82rem",
@@ -256,7 +298,7 @@ export default function AppShell({ children, onOpenJoinTest }) {
                           borderBottom: idx < notifications.length - 1 ? "1px solid var(--cz-border)" : "none",
                         }}
                       >
-                        {note}
+                        {note.text}
                       </p>
                     ))
                   )}
@@ -284,7 +326,7 @@ export default function AppShell({ children, onOpenJoinTest }) {
                   </span>
                 </button>
                 {profileOpen && (
-                  <div className="cz-popover" role="menu">
+                  <div className="cz-popover cz-modal-anim" role="menu">
                     <div className="cz-popover-header">
                       <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>{user.full_name}</div>
                       <div style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)" }}>
@@ -317,8 +359,10 @@ export default function AppShell({ children, onOpenJoinTest }) {
           </div>
         </header>
 
-        <main className="cz-content" id="main-content">
-          {children}
+        <main className="cz-content" id="main-content" tabIndex={-1}>
+          <div key={location.pathname} className="cz-page-enter" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+            {children}
+          </div>
         </main>
       </div>
     </div>

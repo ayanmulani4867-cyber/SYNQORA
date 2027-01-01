@@ -270,7 +270,7 @@ def create_test(actor: dict[str, Any], payload: dict[str, Any]) -> tuple[dict[st
         "started_at": None,
         "deadline_at": None,
         "ended_at": None,
-        "join_window_minutes": max(15, min(10080, int(payload.get("join_window_minutes", 120)))),
+        "join_window_minutes": max(15, min(10080, int(payload.get("join_window_minutes", 120) or 120))),
         "created_at": now,
         "updated_at": now,
     }

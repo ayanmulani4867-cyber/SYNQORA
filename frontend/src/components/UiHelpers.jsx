@@ -1,0 +1,307 @@
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { AlertCircle, CheckCircle2, Info, Lock, ShieldAlert, X } from "lucide-react";
+import { useAuth } from "../context/AuthContext.jsx";
+
+/* ── Toast Notification System ── */
+const ToastContext = createContext(null);
+
+export function ToastProvider({ children }) {
+  const [toasts, setToasts] = useState([]);
+
+  const dismiss = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const push = useCallback(
+    (message, type = "info", duration = 3600) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
+      if (duration > 0) {
+        setTimeout(() => dismiss(id), duration);
+      }
+      return id;
+    },
+    [dismiss]
+  );
+
+  const api = {
+    toast: push,
+    success: (m, d) => push(m, "success", d),
+    error: (m, d) => push(m, "error", d ?? 4800),
+    info: (m, d) => push(m, "info", d),
+    warning: (m, d) => push(m, "warning", d ?? 4200),
+    dismiss,
+  };
+
+  return (
+    <ToastContext.Provider value={api}>
+      {children}
+      <div className="cz-toast-stack" aria-live="polite" aria-atomic="false">
+        {toasts.map((t) => (
+          <div key={t.id} className={`cz-toast cz-toast-${t.type}`} role="status">
+            <span className="cz-toast-icon" aria-hidden="true">
+              {t.type === "success" && <CheckCircle2 size={17} />}
+              {t.type === "error" && <AlertCircle size={17} />}
+              {t.type === "warning" && <ShieldAlert size={17} />}
+              {t.type === "info" && <Info size={17} />}
+            </span>
+            <span className="cz-toast-msg">{t.message}</span>
+            <button
+              type="button"
+              className="cz-toast-close"
+              aria-label="Dismiss notification"
+              onClick={() => dismiss(t.id)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+export function useToast() {
+  const ctx = useContext(ToastContext);
+  if (!ctx) {
+    return {
+      toast: () => {},
+      success: () => {},
+      error: () => {},
+      info: () => {},
+      warning: () => {},
+      dismiss: () => {},
+    };
+  }
+  return ctx;
+}
+
+/* ── Accessible In-App Confirmation / Reason Prompt Modal ── */
+export function ConfirmModal({
+  open,
+  title,
+  message,
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  danger = false,
+  inputLabel = "",
+  inputPlaceholder = "",
+  inputRequired = false,
+  minInputLength = 0,
+  busy = false,
+  onConfirm,
+  onCancel,
+}) {
+  const [text, setText] = useState("");
+  const [localError, setLocalError] = useState("");
+
+  useEffect(() => {
+    if (open) {
+      setText("");
+      setLocalError("");
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKey(e) {
+      if (e.key === "Escape" && !busy) onCancel?.();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, busy, onCancel]);
+
+  if (!open) return null;
+
+  function submit(e) {
+    e?.preventDefault();
+    if (inputLabel) {
+      const cleaned = text.trim();
+      if (inputRequired && !cleaned) {
+        setLocalError("Please enter a reason to continue.");
+        return;
+      }
+      if (minInputLength > 0 && cleaned.length < minInputLength) {
+        setLocalError(`Please enter at least ${minInputLength} characters.`);
+        return;
+      }
+      onConfirm?.(cleaned);
+      return;
+    }
+    onConfirm?.();
+  }
+
+  return (
+    <div
+      className="cz-modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cz-confirm-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel?.();
+      }}
+    >
+      <form className="cz-modal cz-modal-anim" onSubmit={submit}>
+        <div className="cz-card-header" style={{ marginBottom: 10 }}>
+          <h2 id="cz-confirm-title" className="cz-card-title">{title}</h2>
+          <button
+            type="button"
+            className="cz-icon-btn"
+            aria-label="Close dialog"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            <X size={18} />
+          </button>
+        </div>
+        {message && (
+          <p style={{ fontSize: "0.9rem", color: "var(--cz-text-secondary)", marginBottom: inputLabel ? 14 : 20 }}>
+            {message}
+          </p>
+        )}
+        {localError && <div className="cz-alert cz-alert-error" role="alert" style={{ marginBottom: 12 }}>{localError}</div>}
+        {inputLabel && (
+          <div className="cz-field" style={{ marginBottom: 18 }}>
+            <label htmlFor="cz-confirm-input">{inputLabel}</label>
+            <textarea
+              id="cz-confirm-input"
+              rows={3}
+              className="cz-textarea"
+              placeholder={inputPlaceholder}
+              value={text}
+              autoFocus
+              onChange={(e) => {
+                setText(e.target.value);
+                if (localError) setLocalError("");
+              }}
+              style={{ fontFamily: "var(--cz-font-sans)" }}
+            />
+          </div>
+        )}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button type="button" className="cz-btn cz-btn-secondary" disabled={busy} onClick={onCancel}>
+            {cancelLabel}
+          </button>
+          <button
+            type="submit"
+            className={`cz-btn ${danger ? "cz-btn-danger-solid" : "cz-btn-primary"}`}
+            disabled={busy}
+          >
+            {busy ? "Working…" : confirmLabel}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/* ── Shimmer Skeleton Loaders ── */
+export function SkeletonRows({ count = 4 }) {
+  return (
+    <div className="cz-practice-list" aria-busy="true" aria-label="Loading content">
+      {Array.from({ length: count }).map((_, idx) => (
+        <div key={idx} className="cz-skeleton-row">
+          <div className="cz-skeleton cz-skeleton-icon" />
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div className="cz-skeleton" style={{ width: `${55 + (idx % 3) * 12}%`, height: 14 }} />
+            <div className="cz-skeleton" style={{ width: "35%", height: 11 }} />
+          </div>
+          <div className="cz-skeleton" style={{ width: 68, height: 30, borderRadius: 8 }} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function SkeletonKpis({ count = 4 }) {
+  return (
+    <div className="cz-kpi-grid" aria-busy="true" aria-label="Loading metrics">
+      {Array.from({ length: count }).map((_, idx) => (
+        <div key={idx} className="cz-kpi-card">
+          <div className="cz-skeleton" style={{ width: 44, height: 44, borderRadius: "50%", flexShrink: 0 }} />
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div className="cz-skeleton" style={{ width: "65%", height: 11 }} />
+            <div className="cz-skeleton" style={{ width: "40%", height: 22 }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ── Render inline `code` spans cleanly without raw markdown backticks ── */
+export function InlineCodeText({ text }) {
+  if (!text) return null;
+  const parts = String(text).split(/(`[^`]+`)/g);
+  return (
+    <>
+      {parts.map((part, idx) =>
+        part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+          <code key={idx} className="cz-inline-code">
+            {part.slice(1, -1)}
+          </code>
+        ) : (
+          <span key={idx}>{part}</span>
+        )
+      )}
+    </>
+  );
+}
+
+/* ── Role & Auth Route Guard ── */
+export function RoleGuard({ roles, requireApprovedFaculty = false, children }) {
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="cz-card">
+        <SkeletonRows count={3} />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <section className="cz-card cz-guard-card">
+        <span className="cz-guard-icon" aria-hidden="true"><Lock size={24} /></span>
+        <h1 style={{ fontSize: "1.3rem", fontWeight: 700 }}>Sign in required</h1>
+        <p style={{ color: "var(--cz-text-secondary)", maxWidth: 420 }}>
+          Sign in with a verified CodeZero account to access this page.
+        </p>
+        <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
+          <Link to="/login" className="cz-btn cz-btn-primary">Sign In</Link>
+          <Link to="/" className="cz-btn cz-btn-secondary">Back to Dashboard</Link>
+        </div>
+      </section>
+    );
+  }
+
+  if (roles && !roles.includes(user.role)) {
+    return (
+      <section className="cz-card cz-guard-card">
+        <span className="cz-guard-icon warn" aria-hidden="true"><ShieldAlert size={24} /></span>
+        <h1 style={{ fontSize: "1.3rem", fontWeight: 700 }}>Access restricted</h1>
+        <p style={{ color: "var(--cz-text-secondary)", maxWidth: 420 }}>
+          Your account role ({user.role}) does not have permission to open this section.
+        </p>
+        <Link to="/" className="cz-btn cz-btn-primary" style={{ marginTop: 8 }}>Return to Dashboard</Link>
+      </section>
+    );
+  }
+
+  if (requireApprovedFaculty && user.role === "faculty" && user.faculty_status !== "approved") {
+    return (
+      <section className="cz-card cz-guard-card">
+        <span className="cz-guard-icon warn" aria-hidden="true"><ShieldAlert size={24} /></span>
+        <h1 style={{ fontSize: "1.3rem", fontWeight: 700 }}>Faculty approval pending</h1>
+        <p style={{ color: "var(--cz-text-secondary)", maxWidth: 460 }}>
+          Your email is verified, and teaching features (question bank, batches, and classroom tests) unlock automatically once an administrator approves your account.
+        </p>
+        <Link to="/" className="cz-btn cz-btn-primary" style={{ marginTop: 8 }}>Back to Dashboard</Link>
+      </section>
+    );
+  }
+
+  return children;
+}

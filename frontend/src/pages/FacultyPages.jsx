@@ -1,17 +1,40 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Download, Lock, Play, Plus, RefreshCw, Unlock, UserX, UserCheck, Eye } from "lucide-react";
+import {
+  Ban,
+  Copy,
+  Download,
+  Eye,
+  Lock,
+  Play,
+  Plus,
+  RefreshCw,
+  Unlock,
+  UserCheck,
+  Users,
+  UserX,
+  X,
+} from "lucide-react";
 import { apiRequest, formatDateTime, formatRelativeTime } from "../api.js";
+import { ConfirmModal, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
 
 export function FacultyTestsPage() {
   const [items, setItems] = useState([]);
+  const [filter, setFilter] = useState("");
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    setLoading(true);
     apiRequest("/api/tests?scope=managed")
       .then((d) => setItems(d.items || []))
-      .catch((e) => setError(e.message));
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
   }, []);
+
+  const filtered = items.filter((t) =>
+    !filter.trim() || t.title.toLowerCase().includes(filter.trim().toLowerCase())
+  );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -22,19 +45,39 @@ export function FacultyTestsPage() {
         </div>
         <Link to="/faculty/tests/new" className="cz-btn cz-btn-primary"><Plus size={16} /> Create Test</Link>
       </div>
-      {error && <div className="cz-alert cz-alert-error">{error}</div>}
+      {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
+      {items.length > 0 && (
+        <input
+          type="search"
+          className="cz-input"
+          placeholder="Filter tests by title…"
+          aria-label="Filter tests by title"
+          style={{ maxWidth: 320 }}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+      )}
       <section className="cz-card">
-        {items.length === 0 ? (
-          <div className="cz-empty">No tests created yet.</div>
+        {loading ? (
+          <SkeletonRows count={3} />
+        ) : filtered.length === 0 ? (
+          <div className="cz-empty">
+            <p>{items.length === 0 ? "No tests created yet." : "No tests match that filter."}</p>
+            {items.length === 0 && (
+              <Link to="/faculty/tests/new" className="cz-btn cz-btn-primary cz-btn-sm" style={{ marginTop: 10 }}>
+                Create First Test
+              </Link>
+            )}
+          </div>
         ) : (
           <div className="cz-table-wrap">
             <table className="cz-table">
               <thead><tr><th>Title</th><th>State</th><th>Join Code</th><th>Joined / Limit</th><th>Duration</th><th>Scoring</th><th>Action</th></tr></thead>
               <tbody>
-                {items.map((t) => (
+                {filtered.map((t) => (
                   <tr key={t.id}>
                     <td><strong>{t.title}</strong></td>
-                    <td><span className="cz-badge cz-badge-info">{t.state}</span></td>
+                    <td><span className={`cz-badge ${t.state === "running" ? "cz-badge-success" : t.state === "cancelled" ? "cz-badge-danger" : "cz-badge-info"}`}>{t.state}</span></td>
                     <td style={{ fontFamily: "var(--cz-font-mono)", fontWeight: 700 }}>{t.active_join_code || "—"}</td>
                     <td>{t.joined_count} / {t.seat_limit}</td>
                     <td>{t.duration_minutes} min</td>
@@ -53,9 +96,11 @@ export function FacultyTestsPage() {
 
 export function CreateTestPage() {
   const navigate = useNavigate();
+  const toast = useToast();
   const [problems, setProblems] = useState([]);
   const [batches, setBatches] = useState([]);
   const [selected, setSelected] = useState({});
+  const [loading, setLoading] = useState(true);
   const [form, setForm] = useState({
     title: "",
     description: "",
@@ -75,6 +120,7 @@ export function CreateTestPage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setLoading(true);
     Promise.all([
       apiRequest("/api/problems?scope=bank&limit=50"),
       apiRequest("/api/batches"),
@@ -83,7 +129,8 @@ export function CreateTestPage() {
         setProblems(p.items || []);
         setBatches(b.items || []);
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
   }, []);
 
   async function onSubmit(e) {
@@ -105,6 +152,7 @@ export function CreateTestPage() {
         questions,
       };
       const res = await apiRequest("/api/tests", { method: "POST", body: payload });
+      toast.success(`Test room "${res.test.title}" created.`);
       navigate(`/faculty/tests/${res.test.id}`);
     } catch (err) {
       setError(err.message);
@@ -124,7 +172,7 @@ export function CreateTestPage() {
         </div>
         <div className="cz-field">
           <label htmlFor="ct-desc">Instructions</label>
-          <textarea id="ct-desc" rows={2} className="cz-textarea" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+          <textarea id="ct-desc" rows={2} className="cz-textarea" style={{ fontFamily: "var(--cz-font-sans)" }} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 12 }}>
           <div className="cz-field">
@@ -149,6 +197,18 @@ export function CreateTestPage() {
               {batches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select>
           </div>
+          <div className="cz-field">
+            <label htmlFor="ct-sched">Scheduled Start (optional)</label>
+            <input id="ct-sched" type="datetime-local" className="cz-input" value={form.scheduled_start_at} onChange={(e) => setForm({ ...form, scheduled_start_at: e.target.value })} />
+          </div>
+          <div className="cz-field">
+            <label htmlFor="ct-res-vis">Result Visibility</label>
+            <select id="ct-res-vis" className="cz-select" value={form.result_visibility} onChange={(e) => setForm({ ...form, result_visibility: e.target.value })}>
+              <option value="private">Private (released manually)</option>
+              <option value="released">Personal score on release</option>
+              <option value="public">Public test standings</option>
+            </select>
+          </div>
         </div>
 
         <div style={{ display: "flex", flexWrap: "wrap", gap: 18, fontSize: "0.875rem" }}>
@@ -161,8 +221,12 @@ export function CreateTestPage() {
 
         <div>
           <strong style={{ display: "block", marginBottom: 8 }}>Select Problems (pinned to current immutable version)</strong>
-          {problems.length === 0 ? (
-            <p style={{ color: "var(--cz-text-muted)", fontSize: "0.875rem" }}>No problems available. Create a problem with hidden cases in Question Bank first.</p>
+          {loading ? (
+            <SkeletonRows count={2} />
+          ) : problems.length === 0 ? (
+            <div className="cz-alert cz-alert-info">
+              <div>No problems available yet. <Link to="/bank">Create a problem with hidden cases in Question Bank →</Link></div>
+            </div>
           ) : (
             <div className="cz-practice-list">
               {problems.map((p) => {
@@ -194,12 +258,16 @@ export function CreateTestPage() {
 
 export function FacultyTestControlPage() {
   const { id } = useParams();
+  const toast = useToast();
   const [test, setTest] = useState(null);
   const [roster, setRoster] = useState([]);
   const [monitor, setMonitor] = useState(null);
   const [results, setResults] = useState(null);
   const [drilldown, setDrilldown] = useState(null);
-  const [msg, setMsg] = useState("");
+  const [replaceTarget, setReplaceTarget] = useState(null);
+  const [cancelModal, setCancelModal] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState(null);
+  const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState("");
 
   async function refresh() {
@@ -214,6 +282,7 @@ export function FacultyTestControlPage() {
       setMonitor(md);
       const resData = await apiRequest(`/api/tests/${id}/results`).catch(() => null);
       if (resData) setResults(resData.result);
+      setError("");
     } catch (e) {
       setError(e.message);
     }
@@ -225,15 +294,36 @@ export function FacultyTestControlPage() {
     return () => clearInterval(timer);
   }, [id]);
 
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === "Escape") setDrilldown(null);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   async function action(path, method = "POST", body = undefined, label = "Updated") {
     setError("");
-    setMsg("");
+    setBusyAction(true);
     try {
       await apiRequest(path, { method, body });
-      setMsg(label);
+      toast.success(label);
       await refresh();
     } catch (e) {
       setError(e.message);
+      toast.error(e.message);
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function copyCode(code) {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      toast.success(`Copied join code ${code}`);
+    } catch {
+      toast.warning("Copy blocked by browser.");
     }
   }
 
@@ -242,65 +332,79 @@ export function FacultyTestControlPage() {
       const res = await apiRequest(`/api/tests/${id}/attempts/${attemptId}/source`);
       setDrilldown(res.attempt);
     } catch (e) {
-      setError(e.message);
+      toast.error(e.message);
     }
   }
 
-  async function grantReplacement(attemptId) {
-    const reason = window.prompt("Enter review reason to authorize a replacement attempt:");
-    if (!reason) return;
-    await action(`/api/tests/${id}/attempts/${attemptId}/grant-replacement`, "POST", { reason }, "Replacement attempt authorized.");
+  if (!test) {
+    return (
+      <div className="cz-card">
+        {error ? <div className="cz-alert cz-alert-error">{error}</div> : <SkeletonRows count={4} />}
+      </div>
+    );
   }
-
-  if (!test) return <div className="cz-card cz-empty">{error || "Loading test room…"}</div>;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12 }}>
         <div>
           <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>{test.title}</h1>
-          <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
-            <span className="cz-badge cz-badge-info">{test.state}</span>
+          <div style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <span className={`cz-badge ${test.state === "running" ? "cz-badge-success" : test.state === "cancelled" ? "cz-badge-danger" : "cz-badge-info"}`}>{test.state}</span>
             <span className="cz-badge cz-badge-neutral">{test.duration_minutes} min</span>
             <span className="cz-badge cz-badge-neutral">Scoring: {test.scoring_mode}</span>
             <span className="cz-badge cz-badge-warning">Strict mode ON</span>
+            <span style={{ fontSize: "0.75rem", color: "var(--cz-text-muted)" }}>
+              <span className="cz-status-dot online" /> Live sync
+            </span>
           </div>
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {test.state === "draft" && (
-            <button type="button" className="cz-btn cz-btn-primary cz-btn-sm" onClick={() => action(`/api/tests/${id}/publish`, "POST", undefined, "Test published & code generated.")}>Publish & Issue Code</button>
+            <button type="button" className="cz-btn cz-btn-primary cz-btn-sm" disabled={busyAction} onClick={() => action(`/api/tests/${id}/publish`, "POST", undefined, "Test published & code generated.")}>Publish & Issue Code</button>
           )}
           {["waiting", "running"].includes(test.state) && (
             <>
-              <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => action(`/api/tests/${id}/rotate-code`, "POST", undefined, "Join code rotated.")}>
+              <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" disabled={busyAction} onClick={() => action(`/api/tests/${id}/rotate-code`, "POST", undefined, "Join code rotated.")}>
                 <RefreshCw size={14} /> Rotate Code
               </button>
-              <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => action(`/api/tests/${id}/${test.locked ? "unlock" : "lock"}`, "POST", undefined, test.locked ? "Room unlocked." : "Room locked.")}>
+              <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" disabled={busyAction} onClick={() => action(`/api/tests/${id}/${test.locked ? "unlock" : "lock"}`, "POST", undefined, test.locked ? "Room unlocked." : "Room locked.")}>
                 {test.locked ? <><Unlock size={14} /> Unlock</> : <><Lock size={14} /> Lock</>}
               </button>
             </>
           )}
           {test.state === "waiting" && (
-            <button type="button" className="cz-btn cz-btn-primary cz-btn-sm" onClick={() => action(`/api/tests/${id}/start`, "POST", undefined, "Exam started for all participants.")}>
+            <button type="button" className="cz-btn cz-btn-primary cz-btn-sm" disabled={busyAction} onClick={() => action(`/api/tests/${id}/start`, "POST", undefined, "Exam started for all participants.")}>
               <Play size={14} /> Start Exam
             </button>
           )}
-          <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => action(`/api/tests/${id}/results`, "POST", { release_to_students: true }, "Immutable result version published & released.")}>
+          <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" disabled={busyAction} onClick={() => action(`/api/tests/${id}/results`, "POST", { release_to_students: true }, "Immutable result version published & released.")}>
             Publish Results
           </button>
+          {["draft", "waiting", "running"].includes(test.state) && (
+            <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" disabled={busyAction} onClick={() => setCancelModal(true)}>
+              <Ban size={14} /> Cancel Test
+            </button>
+          )}
         </div>
       </div>
 
-      {msg && <div className="cz-alert cz-alert-success">{msg}</div>}
-      {error && <div className="cz-alert cz-alert-error">{error}</div>}
+      {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
 
       <div className="cz-kpi-grid">
         <div className="cz-kpi-card">
-          <div>
+          <div style={{ width: "100%" }}>
             <div className="cz-kpi-label">6-Digit Join Code</div>
-            <div className="cz-kpi-value" style={{ fontFamily: "var(--cz-font-mono)", color: "var(--cz-primary)" }}>
-              {test.active_join_code || (test.locked ? "LOCKED" : "—")}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <div className="cz-kpi-value" style={{ fontFamily: "var(--cz-font-mono)", color: "var(--cz-primary)" }}>
+                {test.active_join_code || (test.locked ? "LOCKED" : "—")}
+              </div>
+              {test.active_join_code && (
+                <button type="button" className="cz-icon-btn" aria-label="Copy join code" onClick={() => copyCode(test.active_join_code)}>
+                  <Copy size={16} />
+                </button>
+              )}
             </div>
             <span className="cz-kpi-sub">{test.join_code_expires_at ? `Expires ${formatDateTime(test.join_code_expires_at)}` : "Inactive"}</span>
           </div>
@@ -326,7 +430,7 @@ export function FacultyTestControlPage() {
                     <td>{m.rules_accepted ? "Accepted" : "Pending"}</td>
                     <td>
                       {m.status === "active" ? (
-                        <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => action(`/api/tests/${id}/members/${m.user_id}/remove`, "POST", undefined, "Member removed.")}><UserX size={13} /> Remove</button>
+                        <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => setRemoveTarget(m)}><UserX size={13} /> Remove</button>
                       ) : (
                         <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => action(`/api/tests/${id}/members/${m.user_id}/approve`, "POST", undefined, "Member re-approved.")}><UserCheck size={13} /> Approve Rejoin</button>
                       )}
@@ -340,7 +444,7 @@ export function FacultyTestControlPage() {
       </section>
 
       <section className="cz-card">
-        <div className="cz-card-header">
+        <div className="cz-card-header" style={{ flexWrap: "wrap" }}>
           <h2 className="cz-card-title">Results & Exports {results?.result_version ? `(v${results.result_version})` : "(Live Preview)"}</h2>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <a className="cz-btn cz-btn-secondary cz-btn-sm" href={`/api/tests/${id}/results/export?format=csv`}><Download size={13} /> CSV</a>
@@ -364,10 +468,10 @@ export function FacultyTestControlPage() {
                     <td>{r.elapsed_server_seconds} s</td>
                     <td>{r.completion_status}</td>
                     <td>{r.finalize_reason}</td>
-                    <td style={{ display: "flex", gap: 6 }}>
+                    <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => inspectSource(r.attempt_id)}><Eye size={13} /> Source</button>
                       {test.state === "running" && r.completion_status !== "active" && (
-                        <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => grantReplacement(r.attempt_id)}>Grant Replacement</button>
+                        <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => setReplaceTarget(r)}>Grant Replacement</button>
                       )}
                     </td>
                   </tr>
@@ -379,11 +483,16 @@ export function FacultyTestControlPage() {
       </section>
 
       {drilldown && (
-        <div className="cz-modal-overlay" role="dialog" aria-modal="true">
-          <div className="cz-modal" style={{ maxWidth: 680, maxHeight: "85vh", overflowY: "auto" }}>
+        <div
+          className="cz-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => e.target === e.currentTarget && setDrilldown(null)}
+        >
+          <div className="cz-modal cz-modal-anim" style={{ maxWidth: 680, maxHeight: "85vh", overflowY: "auto" }}>
             <div className="cz-card-header">
               <h3 className="cz-card-title">Submitted Source — {drilldown.student_name}</h3>
-              <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => setDrilldown(null)}>Close</button>
+              <button type="button" className="cz-icon-btn" aria-label="Close" onClick={() => setDrilldown(null)}><X size={18} /></button>
             </div>
             <p style={{ fontSize: "0.84rem", color: "var(--cz-text-muted)", marginBottom: 12 }}>
               Reason: {drilldown.finalize_reason || drilldown.state} · Ambiguous blur events: {drilldown.blur_count}
@@ -397,6 +506,53 @@ export function FacultyTestControlPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(removeTarget)}
+        title="Remove Participant"
+        message={removeTarget ? `Remove "${removeTarget.full_name}" from this test room? They will not be able to rejoin without host approval.` : ""}
+        confirmLabel="Remove"
+        danger
+        busy={busyAction}
+        onConfirm={async () => {
+          const target = removeTarget;
+          setRemoveTarget(null);
+          await action(`/api/tests/${id}/members/${target.user_id}/remove`, "POST", undefined, "Participant removed.");
+        }}
+        onCancel={() => setRemoveTarget(null)}
+      />
+
+      <ConfirmModal
+        open={Boolean(replaceTarget)}
+        title="Authorize Replacement Attempt"
+        message={replaceTarget ? `Grant a new attempt to "${replaceTarget.name}" after reviewing their previous finalization (${replaceTarget.finalize_reason}). This action is recorded in the audit log.` : ""}
+        confirmLabel="Grant Replacement"
+        inputLabel="Review Reason"
+        inputPlaceholder="e.g., Confirmed lab browser crash"
+        inputRequired
+        minInputLength={5}
+        busy={busyAction}
+        onConfirm={async (reason) => {
+          const target = replaceTarget;
+          setReplaceTarget(null);
+          await action(`/api/tests/${id}/attempts/${target.attempt_id}/grant-replacement`, "POST", { reason }, "Replacement attempt authorized.");
+        }}
+        onCancel={() => setReplaceTarget(null)}
+      />
+
+      <ConfirmModal
+        open={cancelModal}
+        title="Cancel Test Room"
+        message="Cancelling stops the exam immediately, locks the room, and finalizes any open attempts."
+        confirmLabel="Cancel Test"
+        danger
+        busy={busyAction}
+        onConfirm={async () => {
+          setCancelModal(false);
+          await action(`/api/tests/${id}/cancel`, "POST", undefined, "Test room cancelled.");
+        }}
+        onCancel={() => setCancelModal(false)}
+      />
 
       {monitor?.recent_events?.length > 0 && (
         <section className="cz-card">
@@ -416,17 +572,23 @@ export function FacultyTestControlPage() {
 }
 
 export function FacultyBatchesPage() {
+  const toast = useToast();
   const [batches, setBatches] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [rosterModal, setRosterModal] = useState(null);
   const [error, setError] = useState("");
 
   async function load() {
+    setLoading(true);
     try {
       const res = await apiRequest("/api/batches");
       setBatches(res.items || []);
     } catch (e) {
       setError(e.message);
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -436,39 +598,95 @@ export function FacultyBatchesPage() {
     e.preventDefault();
     setError("");
     try {
-      await apiRequest("/api/batches", { method: "POST", body: { name, description } });
+      const res = await apiRequest("/api/batches", { method: "POST", body: { name, description } });
       setName("");
       setDescription("");
+      toast.success(`Created batch "${res.batch.name}".`);
       await load();
     } catch (err) {
       setError(err.message);
     }
   }
 
+  async function openRoster(batchId) {
+    try {
+      const res = await apiRequest(`/api/batches/${batchId}`);
+      setRosterModal(res);
+    } catch (e) {
+      toast.error(e.message);
+    }
+  }
+
+  async function rotateCode(batchId) {
+    try {
+      await apiRequest(`/api/batches/${batchId}/rotate-code`, { method: "POST" });
+      toast.success("Batch invite code rotated.");
+      await load();
+    } catch (e) {
+      toast.error(e.message);
+    }
+  }
+
+  async function removeMember(batchId, userId) {
+    try {
+      await apiRequest(`/api/batches/${batchId}/members/${userId}`, { method: "DELETE" });
+      toast.success("Member removed from batch.");
+      await openRoster(batchId);
+      await load();
+    } catch (e) {
+      toast.error(e.message);
+    }
+  }
+
+  async function copyInvite(code) {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast.success(`Copied ${code}`);
+    } catch {
+      toast.warning("Copy blocked by browser.");
+    }
+  }
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>My Batches</h1>
-      {error && <div className="cz-alert cz-alert-error">{error}</div>}
+      {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
       <form className="cz-card cz-form-grid" onSubmit={create} style={{ maxWidth: 640 }}>
         <div className="cz-field"><label htmlFor="b-name">Batch Name</label><input id="b-name" className="cz-input" value={name} onChange={(e) => setName(e.target.value)} required /></div>
         <div className="cz-field"><label htmlFor="b-desc">Description</label><input id="b-desc" className="cz-input" value={description} onChange={(e) => setDescription(e.target.value)} /></div>
         <button type="submit" className="cz-btn cz-btn-primary" style={{ justifySelf: "start" }}>Create Reusable Batch</button>
       </form>
       <section className="cz-card">
-        {batches.length === 0 ? <div className="cz-empty">No batches created yet.</div> : (
+        {loading ? (
+          <SkeletonRows count={2} />
+        ) : batches.length === 0 ? (
+          <div className="cz-empty">No batches created yet.</div>
+        ) : (
           <div className="cz-table-wrap">
             <table className="cz-table">
-              <thead><tr><th>Batch</th><th>Invite Code</th><th>Members</th><th>Action</th></tr></thead>
+              <thead><tr><th>Batch</th><th>Invite Code</th><th>Members</th><th>Actions</th></tr></thead>
               <tbody>
                 {batches.map((b) => (
                   <tr key={b.id}>
                     <td><strong>{b.name}</strong><div style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)" }}>{b.description}</div></td>
-                    <td style={{ fontFamily: "var(--cz-font-mono)", fontWeight: 700 }}>{b.invite_code}</td>
+                    <td>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <span style={{ fontFamily: "var(--cz-font-mono)", fontWeight: 700 }}>{b.invite_code}</span>
+                        <button type="button" className="cz-icon-btn" aria-label={`Copy invite code for ${b.name}`} onClick={() => copyInvite(b.invite_code)}>
+                          <Copy size={14} />
+                        </button>
+                      </div>
+                    </td>
                     <td>{b.member_count}</td>
                     <td>
-                      <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => apiRequest(`/api/batches/${b.id}/rotate-code`, { method: "POST" }).then(load)}>
-                        <RefreshCw size={13} /> Rotate Code
-                      </button>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => openRoster(b.id)}>
+                          <Users size={13} /> Roster
+                        </button>
+                        <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => rotateCode(b.id)}>
+                          <RefreshCw size={13} /> Rotate Code
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -477,6 +695,47 @@ export function FacultyBatchesPage() {
           </div>
         )}
       </section>
+
+      {rosterModal && (
+        <div
+          className="cz-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => e.target === e.currentTarget && setRosterModal(null)}
+        >
+          <div className="cz-modal cz-modal-anim" style={{ maxWidth: 640, maxHeight: "85vh", overflowY: "auto" }}>
+            <div className="cz-card-header">
+              <h2 className="cz-card-title">Batch Roster — {rosterModal.batch.name}</h2>
+              <button type="button" className="cz-icon-btn" aria-label="Close" onClick={() => setRosterModal(null)}><X size={18} /></button>
+            </div>
+            {!rosterModal.members?.length ? (
+              <div className="cz-empty">No enrolled members yet. Share invite code <code>{rosterModal.batch.invite_code}</code>.</div>
+            ) : (
+              <div className="cz-table-wrap">
+                <table className="cz-table">
+                  <thead><tr><th>Name</th><th>Email</th><th>Status</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {rosterModal.members.map((m) => (
+                      <tr key={m.user_id}>
+                        <td>{m.full_name}</td>
+                        <td>{m.email}</td>
+                        <td><span className={`cz-badge ${m.status === "active" ? "cz-badge-success" : "cz-badge-danger"}`}>{m.status}</span></td>
+                        <td>
+                          {m.status === "active" && (
+                            <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => removeMember(rosterModal.batch.id, m.user_id)}>
+                              Remove
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

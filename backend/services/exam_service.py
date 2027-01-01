@@ -244,6 +244,18 @@ def start_or_resume_attempt(actor: dict[str, Any], session_doc: dict[str, Any], 
     except DuplicateKeyError:
         existing = db.test_attempts.find_one({"test_id": oid, "user_id": actor["_id"], "is_current": True})
         if existing:
+            if existing.get("state") != "active":
+                return {
+                    "error": "Your attempt has already been finalized.",
+                    "code": "attempt_finalized",
+                    "attempt": _serialize_attempt(existing, test_doc, db),
+                    "receipt": existing.get("receipt"),
+                }, 409
+            if existing.get("session_binding_hash") and not constant_time_eq(existing["session_binding_hash"], bind_hash):
+                return {
+                    "error": "This attempt is already bound to another active session. A second editor cannot be opened.",
+                    "code": "session_conflict",
+                }, 409
             return {"attempt": _serialize_attempt(existing, test_doc, db), "resumed": True}, 200
         raise
 

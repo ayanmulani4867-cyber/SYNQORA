@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
-import { Plus, Archive, CheckCircle2, Edit3 } from "lucide-react";
-import { apiRequest } from "../api.js";
+import { Link } from "react-router-dom";
+import { Archive, CheckCircle2, Edit3, ExternalLink, History, Plus, Trash2, X } from "lucide-react";
+import { apiRequest, formatDateTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { ConfirmModal, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
+
+const ALL_LANGS = [
+  { key: "c", label: "C" },
+  { key: "cpp", label: "C++" },
+  { key: "java", label: "Java" },
+  { key: "python", label: "Python 3" },
+];
 
 const EMPTY_FORM = {
   title: "",
@@ -22,20 +31,27 @@ const EMPTY_FORM = {
 
 export default function ProblemBankPage() {
   const { user } = useAuth();
+  const toast = useToast();
   const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [showEditor, setShowEditor] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [formId, setFormId] = useState(() => `f-${Date.now()}`);
-  const [msg, setMsg] = useState("");
+  const [archiveTarget, setArchiveTarget] = useState(null);
+  const [versionsModal, setVersionsModal] = useState(null);
   const [error, setError] = useState("");
 
   async function load() {
+    setLoading(true);
     try {
       const res = await apiRequest("/api/problems?scope=mine&limit=50");
       setItems(res.items || []);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -45,16 +61,19 @@ export default function ProblemBankPage() {
 
   function startCreate() {
     setEditingId(null);
-    setForm({ ...EMPTY_FORM, visibility: user?.role === "admin" ? "public" : "private" });
-    setFormId(`f-${Date.now()}-${Math.random()}`);
+    setForm({
+      ...EMPTY_FORM,
+      visibility: user?.role === "admin" ? "public" : "private",
+      sample_cases: [{ input: "", output: "", explanation: "" }],
+      hidden_cases: [{ input: "", output: "" }],
+    });
+    setFormId(`f-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     setShowEditor(true);
     setError("");
-    setMsg("");
   }
 
   async function startEdit(id) {
     setError("");
-    setMsg("");
     try {
       const res = await apiRequest(`/api/problems/${id}?edit=1`);
       const p = res.problem;
@@ -68,7 +87,7 @@ export default function ProblemBankPage() {
         input_format: p.input_format,
         output_format: p.output_format,
         constraints: p.constraints || "",
-        allowed_languages: p.allowed_languages || ["python"],
+        allowed_languages: p.allowed_languages?.length ? p.allowed_languages : ["python"],
         time_limit_ms: p.time_limit_ms,
         memory_limit_mb: p.memory_limit_mb,
         checker_mode: p.checker_mode || "exact",
@@ -81,40 +100,71 @@ export default function ProblemBankPage() {
     }
   }
 
+  async function viewVersions(prob) {
+    try {
+      const res = await apiRequest(`/api/problems/${prob.id}/versions`);
+      setVersionsModal({ title: prob.title, versions: res.versions || [] });
+    } catch (err) {
+      toast.error(err.message);
+    }
+  }
+
+  function toggleLang(key) {
+    const exists = form.allowed_languages.includes(key);
+    if (exists && form.allowed_languages.length === 1) {
+      toast.warning("Keep at least one allowed language selected.");
+      return;
+    }
+    setForm({
+      ...form,
+      allowed_languages: exists
+        ? form.allowed_languages.filter((l) => l !== key)
+        : [...form.allowed_languages, key],
+    });
+  }
+
   async function save(e) {
     e.preventDefault();
     setError("");
-    setMsg("");
+    setSaving(true);
     try {
       if (editingId) {
         await apiRequest(`/api/problems/${editingId}`, { method: "PUT", body: form });
-        setMsg("Saved new immutable problem version.");
+        toast.success("Saved new immutable problem version.");
       } else {
         await apiRequest("/api/problems", { method: "POST", body: { ...form, client_form_id: formId } });
-        setMsg("Created draft problem.");
+        toast.success("Created draft problem.");
       }
       setShowEditor(false);
       await load();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setSaving(false);
     }
   }
 
   async function publish(id) {
+    setError("");
     try {
       await apiRequest(`/api/problems/${id}/publish`, { method: "POST" });
+      toast.success("Problem published.");
       await load();
     } catch (err) {
       setError(err.message);
+      toast.error(err.message);
     }
   }
 
-  async function archive(id) {
+  async function confirmArchive() {
+    if (!archiveTarget) return;
     try {
-      await apiRequest(`/api/problems/${id}/archive`, { method: "POST" });
+      await apiRequest(`/api/problems/${archiveTarget.id}/archive`, { method: "POST" });
+      toast.success(`Archived "${archiveTarget.title}".`);
+      setArchiveTarget(null);
       await load();
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
     }
   }
 
@@ -132,17 +182,21 @@ export default function ProblemBankPage() {
         </button>
       </div>
 
-      {msg && <div className="cz-alert cz-alert-success">{msg}</div>}
       {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
 
       {showEditor && (
-        <section className="cz-card">
-          <h2 className="cz-card-title" style={{ marginBottom: 14 }}>
-            {editingId ? "Edit Problem (saves new immutable version)" : "Create Problem"}
-          </h2>
+        <section className="cz-card cz-modal-anim">
+          <div className="cz-card-header">
+            <h2 className="cz-card-title">
+              {editingId ? "Edit Problem (creates new immutable version)" : "Create Problem"}
+            </h2>
+            <button type="button" className="cz-icon-btn" aria-label="Close editor" onClick={() => setShowEditor(false)}>
+              <X size={18} />
+            </button>
+          </div>
           <form className="cz-form-grid" onSubmit={save}>
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 12 }}>
-              <div className="cz-field">
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
+              <div className="cz-field" style={{ gridColumn: "span 1" }}>
                 <label htmlFor="pb-title">Title</label>
                 <input id="pb-title" className="cz-input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} required />
               </div>
@@ -161,29 +215,48 @@ export default function ProblemBankPage() {
             </div>
 
             <div className="cz-field">
-              <label htmlFor="pb-stmt">Statement (include Java Main class note if applicable; never include starter code)</label>
-              <textarea id="pb-stmt" rows={4} className="cz-textarea" value={form.statement} onChange={(e) => setForm({ ...form, statement: e.target.value })} required />
+              <label htmlFor="pb-stmt">Statement (use backticks like `Main` for inline code; never include starter code)</label>
+              <textarea id="pb-stmt" rows={4} className="cz-textarea" style={{ fontFamily: "var(--cz-font-sans)" }} value={form.statement} onChange={(e) => setForm({ ...form, statement: e.target.value })} required />
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
               <div className="cz-field">
                 <label htmlFor="pb-in">Input Format</label>
-                <textarea id="pb-in" rows={2} className="cz-textarea" value={form.input_format} onChange={(e) => setForm({ ...form, input_format: e.target.value })} required />
+                <textarea id="pb-in" rows={2} className="cz-textarea" style={{ fontFamily: "var(--cz-font-sans)" }} value={form.input_format} onChange={(e) => setForm({ ...form, input_format: e.target.value })} required />
               </div>
               <div className="cz-field">
                 <label htmlFor="pb-out">Output Format</label>
-                <textarea id="pb-out" rows={2} className="cz-textarea" value={form.output_format} onChange={(e) => setForm({ ...form, output_format: e.target.value })} required />
+                <textarea id="pb-out" rows={2} className="cz-textarea" style={{ fontFamily: "var(--cz-font-sans)" }} value={form.output_format} onChange={(e) => setForm({ ...form, output_format: e.target.value })} required />
               </div>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
+            <div className="cz-field">
+              <label htmlFor="pb-con">Constraints (optional)</label>
+              <input id="pb-con" className="cz-input" placeholder="e.g., -1000 <= a, b <= 1000" value={form.constraints} onChange={(e) => setForm({ ...form, constraints: e.target.value })} />
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
+              <span style={{ fontSize: "0.84rem", fontWeight: 600 }}>Allowed Languages:</span>
+              {ALL_LANGS.map((l) => (
+                <label key={l.key} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.875rem" }}>
+                  <input
+                    type="checkbox"
+                    checked={form.allowed_languages.includes(l.key)}
+                    onChange={() => toggleLang(l.key)}
+                  />
+                  {l.label}
+                </label>
+              ))}
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12 }}>
               <div className="cz-field">
                 <label htmlFor="pb-tl">Time Limit (ms)</label>
-                <input id="pb-tl" type="number" className="cz-input" value={form.time_limit_ms} onChange={(e) => setForm({ ...form, time_limit_ms: Number(e.target.value) })} />
+                <input id="pb-tl" type="number" min={100} max={10000} className="cz-input" value={form.time_limit_ms} onChange={(e) => setForm({ ...form, time_limit_ms: Number(e.target.value) })} />
               </div>
               <div className="cz-field">
                 <label htmlFor="pb-ml">Memory Limit (MB)</label>
-                <input id="pb-ml" type="number" className="cz-input" value={form.memory_limit_mb} onChange={(e) => setForm({ ...form, memory_limit_mb: Number(e.target.value) })} />
+                <input id="pb-ml" type="number" min={16} max={1024} className="cz-input" value={form.memory_limit_mb} onChange={(e) => setForm({ ...form, memory_limit_mb: Number(e.target.value) })} />
               </div>
               <div className="cz-field">
                 <label htmlFor="pb-chk">Checker</label>
@@ -204,9 +277,9 @@ export default function ProblemBankPage() {
             </div>
 
             <div>
-              <strong>Public Sample Cases</strong>
+              <strong>Public Sample Cases ({form.sample_cases.length})</strong>
               {form.sample_cases.map((c, idx) => (
-                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 8 }}>
+                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, marginTop: 8, alignItems: "start" }}>
                   <textarea rows={2} placeholder="Sample input" className="cz-textarea" value={c.input} onChange={(e) => {
                     const next = [...form.sample_cases];
                     next[idx] = { ...c, input: e.target.value };
@@ -217,6 +290,15 @@ export default function ProblemBankPage() {
                     next[idx] = { ...c, output: e.target.value };
                     setForm({ ...form, sample_cases: next });
                   }} />
+                  <button
+                    type="button"
+                    className="cz-icon-btn"
+                    aria-label={`Remove sample case ${idx + 1}`}
+                    disabled={form.sample_cases.length <= 1}
+                    onClick={() => setForm({ ...form, sample_cases: form.sample_cases.filter((_, i) => i !== idx) })}
+                  >
+                    <Trash2 size={15} />
+                  </button>
                 </div>
               ))}
               <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" style={{ marginTop: 8 }} onClick={() => setForm({ ...form, sample_cases: [...form.sample_cases, { input: "", output: "", explanation: "" }] })}>
@@ -225,9 +307,9 @@ export default function ProblemBankPage() {
             </div>
 
             <div>
-              <strong>Private Hidden Grading Cases (restricted collection)</strong>
+              <strong>Private Hidden Grading Cases ({form.hidden_cases.length})</strong>
               {form.hidden_cases.map((c, idx) => (
-                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 8 }}>
+                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, marginTop: 8, alignItems: "start" }}>
                   <textarea rows={2} placeholder="Hidden input" className="cz-textarea" value={c.input} onChange={(e) => {
                     const next = [...form.hidden_cases];
                     next[idx] = { ...c, input: e.target.value };
@@ -238,6 +320,15 @@ export default function ProblemBankPage() {
                     next[idx] = { ...c, output: e.target.value };
                     setForm({ ...form, hidden_cases: next });
                   }} />
+                  <button
+                    type="button"
+                    className="cz-icon-btn"
+                    aria-label={`Remove hidden case ${idx + 1}`}
+                    disabled={form.hidden_cases.length <= 1}
+                    onClick={() => setForm({ ...form, hidden_cases: form.hidden_cases.filter((_, i) => i !== idx) })}
+                  >
+                    <Trash2 size={15} />
+                  </button>
                 </div>
               ))}
               <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" style={{ marginTop: 8 }} onClick={() => setForm({ ...form, hidden_cases: [...form.hidden_cases, { input: "", output: "" }] })}>
@@ -247,14 +338,18 @@ export default function ProblemBankPage() {
 
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button type="button" className="cz-btn cz-btn-secondary" onClick={() => setShowEditor(false)}>Cancel</button>
-              <button type="submit" className="cz-btn cz-btn-primary">Save Problem</button>
+              <button type="submit" className="cz-btn cz-btn-primary" disabled={saving}>
+                {saving ? "Saving…" : editingId ? "Save New Version" : "Create Draft"}
+              </button>
             </div>
           </form>
         </section>
       )}
 
       <section className="cz-card">
-        {items.length === 0 ? (
+        {loading ? (
+          <SkeletonRows count={3} />
+        ) : items.length === 0 ? (
           <div className="cz-empty">No problems in your bank yet. Click “New Problem” to create one.</div>
         ) : (
           <div className="cz-table-wrap">
@@ -266,7 +361,7 @@ export default function ProblemBankPage() {
                   <th>Difficulty</th>
                   <th>Visibility</th>
                   <th>Version</th>
-                  <th>Hidden Cases</th>
+                  <th>Hidden</th>
                   <th>Status</th>
                   <th>Actions</th>
                 </tr>
@@ -278,11 +373,18 @@ export default function ProblemBankPage() {
                     <td>{p.topic}</td>
                     <td><span className={`cz-badge cz-badge-${p.difficulty}`}>{p.difficulty}</span></td>
                     <td>{p.visibility}</td>
-                    <td>v{p.latest_version}</td>
+                    <td>
+                      <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => viewVersions(p)}>
+                        <History size={12} /> v{p.latest_version}
+                      </button>
+                    </td>
                     <td>{p.hidden_case_count}</td>
                     <td><span className="cz-badge cz-badge-info">{p.status}</span></td>
                     <td>
-                      <div style={{ display: "flex", gap: 6 }}>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <Link to={`/practice/${p.id}`} className="cz-btn cz-btn-secondary cz-btn-sm">
+                          <ExternalLink size={13} /> Preview
+                        </Link>
                         <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => startEdit(p.id)}>
                           <Edit3 size={13} /> Edit
                         </button>
@@ -292,7 +394,7 @@ export default function ProblemBankPage() {
                           </button>
                         )}
                         {p.status !== "archived" && (
-                          <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => archive(p.id)}>
+                          <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => setArchiveTarget(p)}>
                             <Archive size={13} /> Archive
                           </button>
                         )}
@@ -305,6 +407,47 @@ export default function ProblemBankPage() {
           </div>
         )}
       </section>
+
+      <ConfirmModal
+        open={Boolean(archiveTarget)}
+        title="Archive Problem"
+        message={archiveTarget ? `Archive "${archiveTarget.title}"? Existing tests pinned to earlier versions will remain unaffected.` : ""}
+        confirmLabel="Archive"
+        danger
+        onConfirm={confirmArchive}
+        onCancel={() => setArchiveTarget(null)}
+      />
+
+      {versionsModal && (
+        <div
+          className="cz-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => e.target === e.currentTarget && setVersionsModal(null)}
+        >
+          <div className="cz-modal cz-modal-anim">
+            <div className="cz-card-header">
+              <h2 className="cz-card-title">Immutable Versions — {versionsModal.title}</h2>
+              <button type="button" className="cz-icon-btn" aria-label="Close" onClick={() => setVersionsModal(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="cz-practice-list">
+              {versionsModal.versions.map((v) => (
+                <div key={v.version_id} className="cz-practice-row">
+                  <div>
+                    <strong>Version {v.version_number}</strong> — {v.title}
+                    <div className="cz-practice-meta">
+                      <span>{v.hidden_case_count} hidden cases</span>
+                      <span>{formatDateTime(v.created_at)}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

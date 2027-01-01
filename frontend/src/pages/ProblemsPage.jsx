@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { CheckCircle2, ChevronRight, Clock, Code2, HardDrive } from "lucide-react";
+import { CheckCircle2, ChevronRight, Clock, Code2, HardDrive, X } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { SkeletonRows } from "../components/UiHelpers.jsx";
 
 export default function ProblemsPage() {
   const [params, setParams] = useSearchParams();
+  const [inputQ, setInputQ] = useState(params.get("q") || "");
   const [q, setQ] = useState(params.get("q") || "");
   const [topic, setTopic] = useState("");
   const [difficulty, setDifficulty] = useState("");
@@ -15,8 +17,23 @@ export default function ProblemsPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    setQ(params.get("q") || "");
+    const paramQ = params.get("q") || "";
+    setInputQ(paramQ);
+    setQ(paramQ);
   }, [params]);
+
+  // Smooth 250ms debounce for typing search
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (inputQ !== q) {
+        setQ(inputQ);
+        setPage(1);
+        if (inputQ.trim()) setParams({ q: inputQ.trim() }, { replace: true });
+        else setParams({}, { replace: true });
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [inputQ, q, setParams]);
 
   useEffect(() => {
     let active = true;
@@ -43,31 +60,40 @@ export default function ProblemsPage() {
     };
   }, [q, topic, difficulty, solved, page]);
 
+  const hasFilters = Boolean(inputQ.trim() || topic || difficulty || solved);
   const totalPages = Math.max(1, Math.ceil((res.total || 0) / 12));
+
+  function clearFilters() {
+    setInputQ("");
+    setQ("");
+    setTopic("");
+    setDifficulty("");
+    setSolved("");
+    setPage(1);
+    setParams({}, { replace: true });
+  }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div>
-        <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>Problem Library</h1>
-        <p style={{ color: "var(--cz-text-secondary)", fontSize: "0.9rem", marginTop: 4 }}>
-          Every practice problem starts with a completely blank editor — write the full program yourself.
-        </p>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 8 }}>
+        <div>
+          <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>Problem Library</h1>
+          <p style={{ color: "var(--cz-text-secondary)", fontSize: "0.9rem", marginTop: 4 }}>
+            Every practice problem starts with a completely blank editor — write the full program yourself.
+          </p>
+        </div>
+        <span className="cz-badge cz-badge-neutral">{res.total || 0} published</span>
       </div>
 
-      <section className="cz-card" style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+      <section className="cz-card" style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
         <input
           type="search"
           aria-label="Filter problems by title or topic"
           placeholder="Search title or topic…"
           className="cz-input"
           style={{ flex: "1 1 200px" }}
-          value={q}
-          onChange={(e) => {
-            setQ(e.target.value);
-            setPage(1);
-            if (e.target.value) setParams({ q: e.target.value });
-            else setParams({});
-          }}
+          value={inputQ}
+          onChange={(e) => setInputQ(e.target.value)}
         />
         <select aria-label="Filter by topic" className="cz-select" style={{ width: 160 }} value={topic} onChange={(e) => { setTopic(e.target.value); setPage(1); }}>
           <option value="">All Topics</option>
@@ -86,15 +112,27 @@ export default function ProblemsPage() {
           <option value="solved">Solved</option>
           <option value="unsolved">Unsolved</option>
         </select>
+        {hasFilters && (
+          <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={clearFilters}>
+            <X size={14} /> Clear
+          </button>
+        )}
       </section>
 
       {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
 
       <section className="cz-card">
         {loading ? (
-          <div className="cz-empty">Loading problems…</div>
+          <SkeletonRows count={4} />
         ) : res.items.length === 0 ? (
-          <div className="cz-empty">No matching public problems found.</div>
+          <div className="cz-empty">
+            <p>No matching public problems found.</p>
+            {hasFilters && (
+              <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" style={{ marginTop: 10 }} onClick={clearFilters}>
+                Reset Filters
+              </button>
+            )}
+          </div>
         ) : (
           <div className="cz-practice-list">
             {res.items.map((p) => (

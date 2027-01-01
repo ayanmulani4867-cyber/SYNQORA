@@ -14,6 +14,7 @@ from backend.services.auth_service import (
 )
 from backend.services.dashboard_service import (
     create_public_contest,
+    delete_public_contest,
     get_admin_overview,
     list_all_users,
 )
@@ -55,12 +56,13 @@ def reject_faculty(user_id: str):
 @require_roles("admin")
 def users():
     q = request.args.get("q", "")
+    role = request.args.get("role", "")
     try:
         page = int(request.args.get("page", 1))
         limit = int(request.args.get("limit", 25))
     except (TypeError, ValueError):
         page, limit = 1, 25
-    return jsonify(list_all_users(search=q, page=page, limit=limit)), 200
+    return jsonify(list_all_users(search=q, role=role, page=page, limit=limit)), 200
 
 
 @admin_bp.post("/users/<user_id>/suspend")
@@ -84,11 +86,17 @@ def reinstate_user(user_id: str):
 @require_roles("admin")
 def audit_logs():
     db = get_db()
+    action_filter = str(request.args.get("q") or "").strip()
+    query = {}
+    if action_filter:
+        import re
+        pat = {"$regex": re.escape(action_filter), "$options": "i"}
+        query["$or"] = [{"action": pat}, {"target_type": pat}, {"actor_role": pat}]
     try:
         limit = min(200, max(1, int(request.args.get("limit", 50))))
     except (TypeError, ValueError):
         limit = 50
-    docs = db.audit_logs.find({}).sort("created_at", -1).limit(limit)
+    docs = db.audit_logs.find(query).sort("created_at", -1).limit(limit)
     return jsonify({"items": [serialize_audit(d) for d in docs]}), 200
 
 
@@ -120,4 +128,11 @@ def worker_health():
 def create_contest():
     payload = request.get_json(silent=True) or {}
     body, status = create_public_contest(g.current_user, payload)
+    return jsonify(body), status
+
+
+@admin_bp.delete("/contests/<contest_id>")
+@require_roles("admin")
+def delete_contest(contest_id: str):
+    body, status = delete_public_contest(g.current_user, contest_id)
     return jsonify(body), status

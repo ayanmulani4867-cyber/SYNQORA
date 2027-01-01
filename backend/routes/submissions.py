@@ -14,11 +14,12 @@ submissions_bp = Blueprint("submissions", __name__)
 @require_auth
 def list_route():
     pid = request.args.get("problem_id")
+    verdict = request.args.get("verdict")
     try:
         limit = int(request.args.get("limit", 30))
     except (TypeError, ValueError):
         limit = 30
-    return jsonify({"items": list_user_submissions(g.current_user, problem_id=pid, limit=limit)}), 200
+    return jsonify({"items": list_user_submissions(g.current_user, problem_id=pid, verdict=verdict, limit=limit)}), 200
 
 
 @submissions_bp.post("")

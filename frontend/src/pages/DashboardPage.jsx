@@ -19,6 +19,7 @@ import {
 import { apiRequest, formatDateTime, formatRelativeTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import ProgressRing from "../components/ProgressRing.jsx";
+import { SkeletonKpis, SkeletonRows } from "../components/UiHelpers.jsx";
 import heroLaptop from "../assets/hero-laptop.jpg";
 
 function KpiTile({ icon: Icon, tone, label, value, subtitle, explain }) {
@@ -115,40 +116,44 @@ function StudentDashboard({ user, onOpenJoinTest }) {
 
       {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
 
-      <section className="cz-kpi-grid" aria-label="Summary metrics">
-        <KpiTile
-          icon={Code2}
-          tone="blue"
-          label="Problems Solved"
-          value={loading ? "…" : metrics.problems_solved}
-          subtitle="Distinct accepted public problems"
-          explain="Counted once per distinct public problem with at least one accepted judged submission."
-        />
-        <KpiTile
-          icon={ClipboardList}
-          tone="indigo"
-          label="Tests Attempted"
-          value={loading ? "…" : metrics.tests_attempted}
-          subtitle="Formal timed room attempts"
-          explain="Total classroom exam attempts started under your verified account."
-        />
-        <KpiTile
-          icon={CheckCircle2}
-          tone="green"
-          label="Accepted Submissions"
-          value={loading ? "…" : metrics.accepted_submissions}
-          subtitle="Judged practice runs only"
-          explain="Total practice submissions passing every hidden test case."
-        />
-        <KpiTile
-          icon={Trophy}
-          tone="amber"
-          label="Leaderboard Rank"
-          value={loading ? "…" : metrics.leaderboard_rank ? `#${metrics.leaderboard_rank}` : "—"}
-          subtitle={metrics.leaderboard_rank ? "Public practice standings" : "Solve a problem to rank"}
-          explain="Based strictly on public practice solved count (private exams never affect global rank)."
-        />
-      </section>
+      {loading ? (
+        <SkeletonKpis count={4} />
+      ) : (
+        <section className="cz-kpi-grid" aria-label="Summary metrics">
+          <KpiTile
+            icon={Code2}
+            tone="blue"
+            label="Problems Solved"
+            value={metrics.problems_solved}
+            subtitle="Distinct accepted public problems"
+            explain="Counted once per distinct public problem with at least one accepted judged submission."
+          />
+          <KpiTile
+            icon={ClipboardList}
+            tone="indigo"
+            label="Tests Attempted"
+            value={metrics.tests_attempted}
+            subtitle="Formal timed room attempts"
+            explain="Total classroom exam attempts started under your verified account."
+          />
+          <KpiTile
+            icon={CheckCircle2}
+            tone="green"
+            label="Accepted Submissions"
+            value={metrics.accepted_submissions}
+            subtitle="Judged practice runs only"
+            explain="Total practice submissions passing every hidden test case."
+          />
+          <KpiTile
+            icon={Trophy}
+            tone="amber"
+            label="Leaderboard Rank"
+            value={metrics.leaderboard_rank ? `#${metrics.leaderboard_rank}` : "—"}
+            subtitle={metrics.leaderboard_rank ? "Public practice standings" : "Solve a problem to rank"}
+            explain="Based strictly on public practice solved count (private exams never affect global rank)."
+          />
+        </section>
+      )}
 
       <div className="cz-grid-mid">
         <section className="cz-card" aria-label="Continue Practice">
@@ -159,7 +164,7 @@ function StudentDashboard({ user, onOpenJoinTest }) {
             </Link>
           </div>
           {loading ? (
-            <div className="cz-empty">Loading problems…</div>
+            <SkeletonRows count={3} />
           ) : practiceItems.length === 0 ? (
             <div className="cz-empty">
               {user
