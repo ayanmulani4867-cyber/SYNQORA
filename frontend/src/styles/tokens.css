@@ -8,21 +8,22 @@
   --cz-primary-tint: #dbeafe;
 
   /* Surfaces */
-  --cz-canvas: #f8fafc;
+  --cz-canvas: #f5f7fb;
   --cz-surface: #ffffff;
-  --cz-surface-muted: #f1f5f9;
-  --cz-hero-start: #eef5ff;
-  --cz-hero-end: #dcebff;
+  --cz-surface-muted: #eef2f7;
+  --cz-surface-glass: rgba(255, 255, 255, 0.84);
+  --cz-hero-start: #f0f6ff;
+  --cz-hero-end: #dfecff;
 
   /* Text */
-  --cz-text: #0f172a;
-  --cz-text-secondary: #475569;
-  --cz-text-muted: #64748b;
+  --cz-text: #0b1220;
+  --cz-text-secondary: #435066;
+  --cz-text-muted: #617087;
   --cz-text-inverse: #ffffff;
 
   /* Borders & Dividers */
-  --cz-border: #e2e8f0;
-  --cz-border-strong: #cbd5e1;
+  --cz-border: #e3e8f0;
+  --cz-border-strong: #cbd4e1;
 
   /* Semantic */
   --cz-success: #15803d;
@@ -38,16 +39,25 @@
   --cz-info-bg: #dbeafe;
 
   /* Layout */
-  --cz-sidebar-w: 224px;
+  --cz-sidebar-w: 232px;
   --cz-topbar-h: 64px;
-  --cz-radius: 12px;
-  --cz-radius-sm: 8px;
+  --cz-radius: 14px;
+  --cz-radius-sm: 9px;
   --cz-radius-pill: 999px;
 
-  /* Shadows */
-  --cz-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
-  --cz-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
-  --cz-shadow-lg: 0 10px 25px rgba(15, 23, 42, 0.1);
+  /* Multi-layer Ambient Shadows */
+  --cz-shadow-xs: 0 1px 2px rgba(11, 18, 32, 0.04);
+  --cz-shadow-sm: 0 1px 2px rgba(11, 18, 32, 0.04), 0 4px 12px -2px rgba(11, 18, 32, 0.045);
+  --cz-shadow-md: 0 4px 10px -2px rgba(11, 18, 32, 0.05), 0 14px 28px -8px rgba(11, 18, 32, 0.08);
+  --cz-shadow-lg: 0 8px 20px -4px rgba(11, 18, 32, 0.08), 0 24px 48px -12px rgba(11, 18, 32, 0.14);
+  --cz-shadow-glow: 0 8px 20px -6px rgba(0, 85, 255, 0.34);
+
+  /* Motion */
+  --cz-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --cz-ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --cz-dur-fast: 150ms;
+  --cz-dur-med: 240ms;
+  --cz-dur-slow: 380ms;
 
   /* Typography */
   --cz-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen,
@@ -71,7 +81,14 @@ body {
   color: var(--cz-text);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   overflow-x: hidden;
+}
+
+::selection {
+  background: rgba(0, 85, 255, 0.16);
+  color: var(--cz-text);
 }
 
 h1,
@@ -85,6 +102,7 @@ p {
 a {
   color: var(--cz-primary);
   text-decoration: none;
+  transition: color var(--cz-dur-fast) var(--cz-ease-out);
 }
 
 a:hover {

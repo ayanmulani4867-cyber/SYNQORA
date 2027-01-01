@@ -799,19 +799,19 @@ export default function PracticeWorkspace() {
           )}
           {error && <div className="cz-alert cz-alert-error" role="alert" style={{ marginBottom: 14 }}>{error}</div>}
 
-          <h1 style={{ fontSize: "1.25rem", fontWeight: 700 }}>{problem.title}</h1>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: "0.8rem", color: "var(--cz-text-muted)", margin: "6px 0 16px" }}>
+          <h1 style={{ fontSize: "1.3rem", fontWeight: 700, letterSpacing: "-0.02em" }}>{problem.title}</h1>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: "0.8rem", color: "var(--cz-text-muted)", margin: "6px 0 18px" }}>
             <span>Topic: {problem.topic}</span>
             <span>Time: {(problem.time_limit_ms / 1000).toFixed(1)} s</span>
             <span>Memory: {problem.memory_limit_mb} MB</span>
             <span>Checker: {problem.checker_mode === "token" ? "Token" : "Exact"}</span>
           </div>
 
-          <p style={{ whiteSpace: "pre-wrap", fontSize: "0.92rem", color: "var(--cz-text)" }}>
+          <p style={{ whiteSpace: "pre-wrap", fontSize: "0.93rem", lineHeight: 1.65, color: "var(--cz-text)" }}>
             <InlineCodeText text={problem.statement} />
           </p>
 
-          <div className="cz-alert cz-alert-info" style={{ marginTop: 14 }}>
+          <div className="cz-alert cz-alert-info" style={{ marginTop: 16 }}>
             <div>
               <strong>Java requirement:</strong> Name your public entry class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank.
             </div>

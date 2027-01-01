@@ -68,6 +68,7 @@ export default function AppShell({ children, onOpenJoinTest }) {
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [scrolled, setScrolled] = useState(false);
   const searchRef = useRef(null);
   const rightRef = useRef(null);
 
@@ -77,6 +78,17 @@ export default function AppShell({ children, onOpenJoinTest }) {
     .slice(0, 2)
     .map((p) => p[0]?.toUpperCase() || "")
     .join("");
+
+  // Track topbar scroll elevation without unnecessary re-renders
+  useEffect(() => {
+    function onScroll() {
+      const next = window.scrollY > 8;
+      setScrolled((prev) => (prev === next ? prev : next));
+    }
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   // Sync search bar on back/forward navigation to /problems?q=...
   useEffect(() => {
@@ -225,7 +237,7 @@ export default function AppShell({ children, onOpenJoinTest }) {
       </aside>
 
       <div className="cz-main-col">
-        <header className="cz-topbar">
+        <header className={`cz-topbar ${scrolled ? "scrolled" : ""}`}>
           <div className="cz-topbar-left">
             <button
               type="button"
