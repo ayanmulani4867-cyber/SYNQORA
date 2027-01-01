@@ -344,12 +344,15 @@ export function verdictBadgeClass(value) {
 }
 
 export function normalizeSampleOutput(text, checkerMode = "exact") {
-  let normalized = String(text ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  let normalized = String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   if (normalized.endsWith("\n")) {
     normalized = normalized.slice(0, -1);
   }
   if (checkerMode === "token") {
     return normalized.trim().replace(/\s+/g, " ");
   }
-  return normalized;
+  return normalized
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/, ""))
+    .join("\n");
 }

@@ -24,7 +24,7 @@ const EMPTY_FORM = {
   allowed_languages: ["c", "cpp", "java", "python"],
   time_limit_ms: 1000,
   memory_limit_mb: 128,
-  checker_mode: "exact",
+  checker_mode: "token",
   sample_cases: [{ input: "", output: "", explanation: "" }],
   hidden_cases: [{ input: "", output: "" }],
 };
@@ -261,8 +261,8 @@ export default function ProblemBankPage() {
               <div className="cz-field">
                 <label htmlFor="pb-chk">Checker</label>
                 <select id="pb-chk" className="cz-select" value={form.checker_mode} onChange={(e) => setForm({ ...form, checker_mode: e.target.value })}>
+                  <option value="token">Token (ignores extra spaces/newlines — recommended)</option>
                   <option value="exact">Exact whitespace</option>
-                  <option value="token">Token</option>
                 </select>
               </div>
               {user?.role === "admin" && (

@@ -548,13 +548,15 @@ export default function PracticeWorkspace() {
       : null;
 
   let sampleDiffHint = "";
+  let sampleWhitespaceDetail = "";
   if (matchedSampleIdx >= 0 && matchedSamplePass === false) {
     const actualNorm = normalizeSampleOutput(consoleOut.stdout, problem.checker_mode);
     const expectedNorm = normalizeSampleOutput(problem.sample_cases[matchedSampleIdx].output, problem.checker_mode);
     if (!actualNorm.trim()) {
       sampleDiffHint = "Your program produced no output. Make sure you print the final answer to stdout.";
     } else if (actualNorm.trim() === expectedNorm.trim() || actualNorm.replace(/\s+/g, " ").trim() === expectedNorm.replace(/\s+/g, " ").trim()) {
-      sampleDiffHint = "Whitespace mismatch: remove extra spaces, trailing spaces, or blank lines.";
+      sampleDiffHint = "Whitespace mismatch: remove extra spaces, leading spaces, or blank lines.";
+      sampleWhitespaceDetail = `Actual: ${JSON.stringify(actualNorm)} vs Expected: ${JSON.stringify(expectedNorm)}`;
     } else if (actualNorm.toLowerCase().trim() === expectedNorm.toLowerCase().trim()) {
       sampleDiffHint = "Letter-case mismatch: match exact uppercase/lowercase spelling.";
     } else if (expectedNorm.trim() && actualNorm.includes(expectedNorm.trim())) {
@@ -680,10 +682,11 @@ export default function PracticeWorkspace() {
           {error && <div className="cz-alert cz-alert-error" role="alert" style={{ marginBottom: 14 }}>{error}</div>}
 
           <h1 style={{ fontSize: "1.25rem", fontWeight: 700 }}>{problem.title}</h1>
-          <div style={{ display: "flex", gap: 10, fontSize: "0.8rem", color: "var(--cz-text-muted)", margin: "6px 0 16px" }}>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: "0.8rem", color: "var(--cz-text-muted)", margin: "6px 0 16px" }}>
             <span>Topic: {problem.topic}</span>
             <span>Time: {(problem.time_limit_ms / 1000).toFixed(1)} s</span>
             <span>Memory: {problem.memory_limit_mb} MB</span>
+            <span>Checker: {problem.checker_mode === "token" ? "Token" : "Exact"}</span>
           </div>
 
           <p style={{ whiteSpace: "pre-wrap", fontSize: "0.92rem", color: "var(--cz-text)" }}>
@@ -950,6 +953,11 @@ export default function PracticeWorkspace() {
                         </div>
                         <div style={{ fontSize: "0.8rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-warning)" }}>
                           {sampleDiffHint}
+                          {sampleWhitespaceDetail && (
+                            <div style={{ fontFamily: "var(--cz-font-mono)", fontSize: "0.76rem", marginTop: 4 }}>
+                              {sampleWhitespaceDetail}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}

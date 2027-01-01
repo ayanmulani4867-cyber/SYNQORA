@@ -14,16 +14,16 @@ from backend.services.runner_adapter import (
 
 
 def normalize_output(text: str, checker_mode: str = "exact") -> str:
-    """Normalize CRLF to LF and ignore only a single final trailing newline.
+    """Normalize BOM, CRLF, trailing spaces/tabs per line, and one final trailing newline.
 
-    Internal whitespace is preserved unless checker_mode == 'token'.
+    Internal whitespace and extra trailing blank lines are preserved unless checker_mode == 'token'.
     """
-    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    normalized = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     if normalized.endswith("\n"):
         normalized = normalized[:-1]
     if checker_mode == "token":
         return " ".join(normalized.split())
-    return normalized
+    return "\n".join(line.rstrip(" \t") for line in normalized.split("\n"))
 
 
 def compare_output(actual: str, expected: str, checker_mode: str = "exact") -> bool:

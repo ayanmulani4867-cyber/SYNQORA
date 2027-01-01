@@ -100,9 +100,12 @@ def test_unconfigured_runner_returns_503(app):
 def test_output_comparison_whitespace_rules():
     assert compare_output("30\r\n", "30\n") is True
     assert compare_output("30", "30\n") is True
+    assert compare_output("30 \n", "30\n", checker_mode="exact") is True
+    assert compare_output("\ufeff30\n", "30\n", checker_mode="exact") is True
     assert compare_output("1  2\n", "1 2\n", checker_mode="exact") is False
     assert compare_output("1  2\n", "1 2\n", checker_mode="token") is True
     assert compare_output("30\n\n", "30\n", checker_mode="exact") is False
+    assert compare_output("30\n\n", "30\n", checker_mode="token") is True
 
 
 def test_runner_adapter_dynamic_discovery_and_normalization():
