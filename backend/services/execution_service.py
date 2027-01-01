@@ -15,7 +15,7 @@ from pymongo.errors import DuplicateKeyError
 from backend.extensions import get_db, get_redis, redis_key
 from backend.security import check_rate_limit, iso_utc, parse_object_id, utcnow
 from backend.services.grading_service import grade_against_cases
-from backend.services.problem_service import SUPPORTED_LANGUAGES, sanitize_io_text
+from backend.services.problem_service import SUPPORTED_LANGUAGES
 from backend.services.queue_service import (
     claim_job_lease,
     enqueue_job,
@@ -50,6 +50,7 @@ _PROBLEM_EXEC_PROJECTION = {
     "time_limit_ms": 1,
     "memory_limit_mb": 1,
     "latest_version": 1,
+    "sample_cases": 1,
 }
 
 _VERSION_EXEC_PROJECTION = {
@@ -125,14 +126,18 @@ def _maybe_dispatch_inline_fallback(db, job_key: str, enqueued_to_redis: bool) -
 
 
 def serialize_run(doc: dict[str, Any]) -> dict[str, Any]:
-    stdin_val = doc.get("stdin", "") or ""
+    stdin_raw = doc.get("stdin", "")
+    stdin_val = "" if stdin_raw is None else str(stdin_raw)
     return {
         "id": str(doc["_id"]),
         "problem_id": str(doc["problem_id"]) if doc.get("problem_id") else None,
         "language": doc["language"],
         "status": doc["status"],
         "outcome": doc.get("outcome"),
-        "stdin_bytes": len(str(stdin_val).encode("utf-8")),
+        "input_source": doc.get("input_source", "custom"),
+        "sample_index": doc.get("sample_index"),
+        "stdin": stdin_val,
+        "stdin_bytes": len(stdin_val.encode("utf-8")),
         "stdout": doc.get("stdout", ""),
         "stderr": doc.get("stderr", ""),
         "compile_output": doc.get("compile_output", ""),
@@ -208,22 +213,27 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
         return {"error": "Unsupported language."}, 400
 
     source = payload.get("source")
-    raw_stdin = payload.get("stdin")
-    stdin = sanitize_io_text("" if raw_stdin is None else raw_stdin)
     if not isinstance(source, str) or not source.strip():
         return {"error": "Source code cannot be empty."}, 400
+
+    input_source = str(payload.get("input_source") or "custom").strip().lower()
+    if input_source not in {"custom", "sample"}:
+        return {"error": "input_source must be 'custom' or 'sample'."}, 400
+
+    raw_stdin = payload.get("stdin")
+    if input_source == "custom" and raw_stdin is not None and not isinstance(raw_stdin, str):
+        return {"error": "Custom input must be plain text (string)."}, 400
 
     max_src = int(current_app.config.get("MAX_SOURCE_BYTES", 65536))
     max_in = int(current_app.config.get("MAX_STDIN_BYTES", 65536))
     if len(source.encode("utf-8")) > max_src:
         return {"error": "Source code exceeds maximum allowed size."}, 413
-    if len(stdin.encode("utf-8")) > max_in:
-        return {"error": "Custom input exceeds maximum allowed size."}, 413
 
     problem_oid = parse_object_id(payload.get("problem_id")) if payload.get("problem_id") else None
     time_limit_ms = 2000
     memory_limit_mb = 128
     db = get_db()
+    prob = None
     if problem_oid is not None:
         prob = db.problems.find_one({"_id": problem_oid}, _PROBLEM_EXEC_PROJECTION)
         if not prob:
@@ -237,6 +247,30 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
         time_limit_ms = int(prob.get("time_limit_ms", 2000))
         memory_limit_mb = int(prob.get("memory_limit_mb", 128))
 
+    sample_index: int | None = None
+    if input_source == "sample":
+        if prob is None:
+            return {"error": "problem_id is required when running against a sample input."}, 400
+        sample_cases = prob.get("sample_cases") or []
+        raw_idx = payload.get("sample_index", 0)
+        if isinstance(raw_idx, bool):
+            return {"error": "Invalid sample_index."}, 400
+        try:
+            sample_index = int(raw_idx)
+        except (TypeError, ValueError):
+            return {"error": "Invalid sample_index."}, 400
+        if not (0 <= sample_index < len(sample_cases)):
+            return {"error": f"Sample #{sample_index + 1} does not exist for this problem."}, 400
+        raw_sample_input = sample_cases[sample_index].get("input", "")
+        # Forward the exact raw sample input stored in MongoDB without silent modification.
+        stdin = "" if raw_sample_input is None else str(raw_sample_input)
+    else:
+        # Forward user's custom input strictly verbatim without silent modification.
+        stdin = "" if raw_stdin is None else raw_stdin
+
+    if len(stdin.encode("utf-8")) > max_in:
+        return {"error": "Input exceeds maximum allowed size."}, 413
+
     job_key = f"run:{uuid.uuid4().hex}"
     now = utcnow()
     run_doc = {
@@ -245,6 +279,8 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
         "problem_id": problem_oid,
         "language": language,
         "source": source,
+        "input_source": input_source,
+        "sample_index": sample_index,
         "stdin": stdin,
         "time_limit_ms": time_limit_ms,
         "memory_limit_mb": memory_limit_mb,

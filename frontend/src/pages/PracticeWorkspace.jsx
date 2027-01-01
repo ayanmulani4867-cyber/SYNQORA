@@ -23,9 +23,11 @@ import {
   formatRunOutcome,
   formatVerdict,
   InlineCodeText,
+  inspectStdinWarnings,
   normalizeSampleOutput,
   SkeletonRows,
   useToast,
+  utf8ByteLength,
   verdictBadgeClass,
 } from "../components/UiHelpers.jsx";
 
@@ -47,14 +49,6 @@ const MONACO_LANG_MAP = {
 
 const RUN_POLL_DEADLINE_MS = 60_000;
 const SUBMISSION_POLL_DEADLINE_MS = 90_000;
-
-function cleanStdinText(value) {
-  return String(value ?? "")
-    .replace(/\u00a0/g, " ")
-    .replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n");
-}
 
 function sleepAbortable(ms, signal) {
   return new Promise((resolve, reject) => {
@@ -88,10 +82,13 @@ export default function PracticeWorkspace() {
   const [source, setSource] = useState("");
   const [revision, setRevision] = useState(0);
   const [saveState, setSaveState] = useState("idle"); // idle | saving | saved | retry
-  const [stdin, setStdin] = useState("");
+  const [inputMode, setInputMode] = useState("sample"); // sample | custom
+  const [selectedSampleIdx, setSelectedSampleIdx] = useState(0);
+  const [showEscapedSample, setShowEscapedSample] = useState(false);
+  const [customStdin, setCustomStdin] = useState("");
   const [consoleOut, setConsoleOut] = useState(null);
   const [subResult, setSubResult] = useState(null);
-  const [lastRunStdin, setLastRunStdin] = useState("");
+  const [lastRunMeta, setLastRunMeta] = useState({ input_source: "custom", sample_index: null, stdin: "" });
   const [lastJob, setLastJob] = useState(null); // { kind: "run"|"submit", id }
   const [checkingRunner, setCheckingRunner] = useState(false);
   const [usePlainEditor, setUsePlainEditor] = useState(false);
@@ -107,7 +104,10 @@ export default function PracticeWorkspace() {
   const draftDirtyRef = useRef(false);
   const revRef = useRef(0);
   const sourceRef = useRef("");
-  const stdinRef = useRef("");
+  const customStdinRef = useRef("");
+  const inputModeRef = useRef("sample");
+  const selectedSampleIdxRef = useRef(0);
+  const problemRef = useRef(null);
   const ctxRef = useRef({ id, language });
   const busyRef = useRef(false);
   const pollAbortRef = useRef(null);
@@ -116,7 +116,10 @@ export default function PracticeWorkspace() {
 
   revRef.current = revision;
   sourceRef.current = source;
-  stdinRef.current = stdin;
+  customStdinRef.current = customStdin;
+  inputModeRef.current = inputMode;
+  selectedSampleIdxRef.current = selectedSampleIdx;
+  problemRef.current = problem;
   ctxRef.current = { id, language };
 
   const cancelActivePoll = useCallback(() => {
@@ -167,7 +170,12 @@ export default function PracticeWorkspace() {
         if (p.allowed_languages?.length && !p.allowed_languages.includes(ctxRef.current.language)) {
           setLanguage(p.allowed_languages[0]);
         }
-        setStdin(cleanStdinText(p.sample_cases?.[0]?.input ?? ""));
+        // Keep Sample Input and Custom Input completely separate; never silently copy or modify either.
+        setSelectedSampleIdx(0);
+        setShowEscapedSample(false);
+        setCustomStdin("");
+        customStdinRef.current = "";
+        setInputMode(p.sample_cases?.length ? "sample" : "custom");
       } catch (err) {
         if (active) setError(err.message);
       } finally {
@@ -346,6 +354,18 @@ export default function PracticeWorkspace() {
     }
   }
 
+  function loadSampleIntoCustom(idx = selectedSampleIdxRef.current) {
+    const samples = problemRef.current?.sample_cases || [];
+    if (!samples.length) return;
+    const safeIdx = Math.max(0, Math.min(samples.length - 1, idx));
+    const raw = samples[safeIdx]?.input == null ? "" : String(samples[safeIdx].input);
+    customStdinRef.current = raw;
+    setCustomStdin(raw);
+    setSelectedSampleIdx(safeIdx);
+    setInputMode("custom");
+    toast.info(`Loaded Sample ${safeIdx + 1} raw input into Custom Input.`, 1800);
+  }
+
   async function handleRun() {
     if (busyRef.current) return;
     if (!user) {
@@ -362,19 +382,36 @@ export default function PracticeWorkspace() {
     const controller = new AbortController();
     pollAbortRef.current = controller;
     busyRef.current = true;
-    const runStdin = cleanStdinText(stdinRef.current);
+
+    const samples = problemRef.current?.sample_cases || [];
+    const usingSample = inputModeRef.current === "sample" && samples.length > 0;
+    const sampleIdx = usingSample
+      ? Math.max(0, Math.min(samples.length - 1, selectedSampleIdxRef.current))
+      : null;
+    // Send exact raw input verbatim — never silently strip or modify characters.
+    const runStdin = usingSample
+      ? (samples[sampleIdx]?.input == null ? "" : String(samples[sampleIdx].input))
+      : customStdinRef.current;
+    const inputSource = usingSample ? "sample" : "custom";
 
     setBusyAction("run");
-    setStatusNote("Submitting code to isolated runner…");
+    setStatusNote(
+      usingSample
+        ? `Running against Sample ${sampleIdx + 1} input…`
+        : "Running with Custom Input (STDIN)…"
+    );
     setError("");
     setConsoleOut(null);
     setSubResult(null);
     setLastJob(null);
-    setLastRunStdin(runStdin);
+    setLastRunMeta({ input_source: inputSource, sample_index: sampleIdx, stdin: runStdin });
     try {
+      const reqBody = usingSample
+        ? { problem_id: id, language, source: currentSource, input_source: "sample", sample_index: sampleIdx, stdin: runStdin }
+        : { problem_id: id, language, source: currentSource, input_source: "custom", stdin: runStdin };
       const res = await apiRequest("/api/runs", {
         method: "POST",
-        body: { problem_id: id, language, source: currentSource, stdin: runStdin },
+        body: reqBody,
         signal: controller.signal,
       });
       if (seq !== actionSeqRef.current) return;
@@ -550,18 +587,46 @@ export default function PracticeWorkspace() {
   }
 
   const lineCount = source ? source.split("\n").length : 0;
-  const stdinLineCount = stdin ? stdin.split("\n").length : 0;
+  const sampleCases = problem?.sample_cases || [];
+  const safeSampleIdx = sampleCases.length ? Math.max(0, Math.min(sampleCases.length - 1, selectedSampleIdx)) : 0;
+  const activeSampleInput = sampleCases[safeSampleIdx]?.input == null ? "" : String(sampleCases[safeSampleIdx].input);
+  const activeSampleLineCount = activeSampleInput ? activeSampleInput.split("\n").length : 0;
+  const activeSampleBytes = utf8ByteLength(activeSampleInput);
+  const activeSampleWarnings = inspectStdinWarnings(activeSampleInput);
+  const customLineCount = customStdin ? customStdin.split("\n").length : 0;
+  const customBytes = utf8ByteLength(customStdin);
+  const customWarnings = inspectStdinWarnings(customStdin);
+
+  const exactRunSource = consoleOut?.input_source || lastRunMeta.input_source || "custom";
+  const exactRunSampleIdx =
+    exactRunSource === "sample"
+      ? (typeof consoleOut?.sample_index === "number" ? consoleOut.sample_index : (lastRunMeta.sample_index ?? 0))
+      : null;
+  const exactRunStdin =
+    typeof consoleOut?.stdin === "string" ? consoleOut.stdin : String(lastRunMeta.stdin ?? "");
+  const exactRunBytes =
+    typeof consoleOut?.stdin_bytes === "number" ? consoleOut.stdin_bytes : utf8ByteLength(exactRunStdin);
+  const exactRunSourceLabel =
+    exactRunSource === "sample"
+      ? `Sample ${(exactRunSampleIdx ?? 0) + 1} Input`
+      : "Custom Input";
+  const exactRunWarnings = inspectStdinWarnings(exactRunStdin);
   const stdinPreviewMismatch =
-    Boolean(lastRunStdin) && lastRunStdin.length <= 120
-      ? JSON.stringify(lastRunStdin)
-      : lastRunStdin
-        ? `${JSON.stringify(lastRunStdin.slice(0, 120))}…`
+    exactRunStdin.length > 0 && exactRunStdin.length <= 160
+      ? JSON.stringify(exactRunStdin)
+      : exactRunStdin
+        ? `${JSON.stringify(exactRunStdin.slice(0, 160))}…`
         : '"" (empty)';
+
   const matchedSampleIdx =
-    consoleOut && ["ok", "completed"].includes(consoleOut.outcome) && problem?.sample_cases?.length
-      ? problem.sample_cases.findIndex(
-        (c) => cleanStdinText(c.input).trim() === cleanStdinText(lastRunStdin).trim()
-      )
+    consoleOut && ["ok", "completed"].includes(consoleOut.outcome) && sampleCases.length
+      ? exactRunSource === "sample" && exactRunSampleIdx !== null && exactRunSampleIdx < sampleCases.length
+        ? exactRunSampleIdx
+        : sampleCases.findIndex(
+          (c) =>
+            String(c.input ?? "").replace(/\r\n/g, "\n").trim() ===
+            String(exactRunStdin ?? "").replace(/\r\n/g, "\n").trim()
+        )
       : -1;
   const matchedSamplePass =
     matchedSampleIdx >= 0
@@ -748,14 +813,9 @@ export default function PracticeWorkspace() {
                     type="button"
                     className="cz-btn cz-btn-soft cz-btn-sm"
                     style={{ padding: "3px 8px", fontSize: "0.75rem" }}
-                    onClick={() => {
-                      const next = cleanStdinText(c.input ?? "");
-                      stdinRef.current = next;
-                      setStdin(next);
-                      toast.info(`Loaded Sample ${idx + 1} into Custom Input (STDIN).`, 1600);
-                    }}
+                    onClick={() => loadSampleIntoCustom(idx)}
                   >
-                    Use Input
+                    Load into Custom Input
                   </button>
                   <button
                     type="button"
@@ -877,63 +937,143 @@ export default function PracticeWorkspace() {
           </div>
 
           <div className="cz-console">
-            <div className="cz-ide-pane" aria-label="Custom Input panel">
+            <div className="cz-ide-pane" aria-label="Program Input panel">
               <div className="cz-ide-pane-header">
-                <label htmlFor="custom-stdin" className="cz-ide-pane-title">
-                  <Terminal size={13} aria-hidden="true" />
-                  Custom Input (STDIN)
-                </label>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <span className="cz-ide-pane-meta">
-                    {stdin.length > 0 ? `${stdin.length} chars · ${stdinLineCount} ${stdinLineCount === 1 ? "line" : "lines"}` : "Empty"}
-                  </span>
-                  {problem.sample_cases?.[0]?.input !== undefined && (
+                <div className="cz-ide-tabs" role="tablist" aria-label="Input source">
+                  {sampleCases.length > 0 && (
                     <button
                       type="button"
-                      className="cz-btn cz-btn-soft cz-btn-sm"
-                      style={{ padding: "2px 7px", fontSize: "0.72rem" }}
-                      onClick={() => {
-                        const next = cleanStdinText(problem.sample_cases[0].input ?? "");
-                        stdinRef.current = next;
-                        setStdin(next);
-                      }}
+                      role="tab"
+                      aria-selected={inputMode === "sample"}
+                      className={`cz-ide-tab ${inputMode === "sample" ? "active" : ""}`}
+                      onClick={() => setInputMode("sample")}
                     >
-                      Sample 1
+                      <Terminal size={12} aria-hidden="true" />
+                      Sample Input
                     </button>
                   )}
                   <button
                     type="button"
-                    className="cz-btn cz-btn-secondary cz-btn-sm"
-                    style={{ padding: "2px 7px", fontSize: "0.72rem" }}
-                    disabled={!stdin}
-                    onClick={() => {
-                      stdinRef.current = "";
-                      setStdin("");
-                    }}
-                    title="Clear custom input"
+                    role="tab"
+                    aria-selected={inputMode === "custom"}
+                    className={`cz-ide-tab ${inputMode === "custom" ? "active" : ""}`}
+                    onClick={() => setInputMode("custom")}
                   >
-                    <Trash2 size={11} /> Clear
+                    Custom Input
                   </button>
                 </div>
+
+                {inputMode === "sample" && sampleCases.length > 0 ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    {sampleCases.length > 1 && (
+                      <select
+                        aria-label="Select sample case"
+                        className="cz-select"
+                        style={{ width: "auto", padding: "2px 6px", fontSize: "0.72rem" }}
+                        value={safeSampleIdx}
+                        onChange={(e) => setSelectedSampleIdx(Number(e.target.value))}
+                      >
+                        {sampleCases.map((_, idx) => (
+                          <option key={idx} value={idx}>Sample {idx + 1}</option>
+                        ))}
+                      </select>
+                    )}
+                    <span className="cz-ide-pane-meta">
+                      {activeSampleBytes > 0 ? `${activeSampleBytes} B · ${activeSampleLineCount} ${activeSampleLineCount === 1 ? "line" : "lines"}` : "Empty"}
+                    </span>
+                    <button
+                      type="button"
+                      className="cz-btn cz-btn-secondary cz-btn-sm"
+                      style={{ padding: "2px 7px", fontSize: "0.72rem" }}
+                      aria-pressed={showEscapedSample}
+                      onClick={() => setShowEscapedSample((v) => !v)}
+                      title="Inspect raw escaped characters (newlines, tabs, invisible Unicode)"
+                    >
+                      {showEscapedSample ? "Raw" : "Escaped"}
+                    </button>
+                    <button
+                      type="button"
+                      className="cz-btn cz-btn-soft cz-btn-sm"
+                      style={{ padding: "2px 7px", fontSize: "0.72rem" }}
+                      onClick={() => loadSampleIntoCustom(safeSampleIdx)}
+                    >
+                      Load into Custom Input
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span className="cz-ide-pane-meta">
+                      {customStdin.length > 0 ? `${customBytes} B · ${customLineCount} ${customLineCount === 1 ? "line" : "lines"}` : "Empty"}
+                    </span>
+                    {sampleCases.length > 0 && (
+                      <button
+                        type="button"
+                        className="cz-btn cz-btn-soft cz-btn-sm"
+                        style={{ padding: "2px 7px", fontSize: "0.72rem" }}
+                        onClick={() => loadSampleIntoCustom(safeSampleIdx)}
+                      >
+                        Load Sample {safeSampleIdx + 1}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="cz-btn cz-btn-secondary cz-btn-sm"
+                      style={{ padding: "2px 7px", fontSize: "0.72rem" }}
+                      disabled={!customStdin}
+                      onClick={() => {
+                        customStdinRef.current = "";
+                        setCustomStdin("");
+                      }}
+                      title="Clear custom input"
+                    >
+                      <Trash2 size={11} /> Clear
+                    </button>
+                  </div>
+                )}
               </div>
-              <textarea
-                id="custom-stdin"
-                rows={5}
-                className="cz-ide-stdin"
-                value={stdin}
-                spellCheck={false}
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                onChange={(e) => {
-                  stdinRef.current = e.target.value;
-                  setStdin(e.target.value);
-                }}
-                placeholder={"Enter program input here (supports multiple lines, spaces, tabs, negatives)…\nExample:\n10\n20"}
-              />
-              <div className="cz-ide-pane-foot">
-                Forwarded verbatim to Java, Python, C &amp; C++ stdin when you click Run Code (Ctrl+Enter).
-              </div>
+
+              {inputMode === "sample" && sampleCases.length > 0 ? (
+                <>
+                  <pre className="cz-ide-sample-pre" aria-label={`Sample ${safeSampleIdx + 1} raw input`}>
+                    {showEscapedSample ? JSON.stringify(activeSampleInput) : (activeSampleInput || "(empty)")}
+                  </pre>
+                  {activeSampleWarnings.length > 0 && (
+                    <div className="cz-ide-input-warn" role="alert">
+                      <strong>Sample {safeSampleIdx + 1} input format warning:</strong> {activeSampleWarnings.join(" ")} Raw stored value: <code>{JSON.stringify(activeSampleInput)}</code>. Fix in Question Bank → Edit, or click <strong>Load into Custom Input</strong> to test clean values.
+                    </div>
+                  )}
+                  <div className="cz-ide-pane-foot">
+                    Runs the exact raw Sample {safeSampleIdx + 1} input stored in MongoDB without modifying it. Switch to Custom Input to type your own.
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label htmlFor="custom-stdin" className="sr-only">Custom Input (STDIN)</label>
+                  <textarea
+                    id="custom-stdin"
+                    rows={5}
+                    className="cz-ide-stdin"
+                    value={customStdin}
+                    spellCheck={false}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    onChange={(e) => {
+                      customStdinRef.current = e.target.value;
+                      setCustomStdin(e.target.value);
+                    }}
+                    placeholder={"Enter raw program input here (supports multiple lines, spaces, tabs, negatives)…\nExample:\n10\n20"}
+                  />
+                  {customWarnings.length > 0 && (
+                    <div className="cz-ide-input-warn" role="alert">
+                      <strong>Input format notice:</strong> {customWarnings.join(" ")}
+                    </div>
+                  )}
+                  <div className="cz-ide-pane-foot">
+                    Custom Input is kept separate from Sample Input and sent verbatim to Java, Python, C &amp; C++ stdin (Ctrl+Enter).
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="cz-ide-pane" aria-live="polite" aria-label="Output Console">
@@ -951,11 +1091,9 @@ export default function PracticeWorkspace() {
                       {consoleOut.memory_kb != null && (
                         <span className="cz-ide-pane-meta">{consoleOut.memory_kb} KB</span>
                       )}
-                      {typeof consoleOut.stdin_bytes === "number" && (
-                        <span className="cz-ide-pane-meta" title="Exact stdin bytes sent to compiler">
-                          stdin: {consoleOut.stdin_bytes} B
-                        </span>
-                      )}
+                      <span className="cz-ide-pane-meta" title="Exact input source and byte length sent to compiler">
+                        {exactRunSource === "sample" ? `Sample ${(exactRunSampleIdx ?? 0) + 1}` : "Custom"}: {exactRunBytes} B
+                      </span>
                     </>
                   )}
                   {lastJob && !busyAction && (
@@ -986,6 +1124,11 @@ export default function PracticeWorkspace() {
 
                 {consoleOut && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <details className="cz-ide-stdin-details">
+                      <summary>Input sent ({exactRunSourceLabel}, {exactRunBytes} B)</summary>
+                      <pre>{JSON.stringify(exactRunStdin)}</pre>
+                    </details>
+
                     {matchedSampleIdx >= 0 && (
                       <div className="cz-verdict-row">
                         <span className={`cz-badge ${matchedSamplePass ? "cz-badge-success" : "cz-badge-danger"}`}>
@@ -1024,12 +1167,16 @@ export default function PracticeWorkspace() {
                         <pre className="cz-console-pre error">{consoleOut.stderr}</pre>
                         {consoleOut.stderr.includes("InputMismatchException") && (
                           <div style={{ fontSize: "0.79rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-warning)", marginTop: 4 }}>
-                            Tip: <code>Scanner.nextInt()</code> received non-integer text. Stdin sent: <code className="cz-inline-code">{stdinPreviewMismatch}</code>. Remove labels, commas, or extra words and enter plain numbers (e.g., <code>10</code> on line 1, <code>20</code> on line 2).
+                            Tip: <code>Scanner.nextInt()</code> received non-integer text from <strong>{exactRunSourceLabel}</strong>. Raw input sent: <code className="cz-inline-code">{stdinPreviewMismatch}</code>.
+                            {exactRunWarnings.length > 0 && <> {exactRunWarnings.join(" ")}</>}
+                            {exactRunSource === "sample"
+                              ? " Fix this sample input in Question Bank → Edit, or click Load into Custom Input to test plain numbers."
+                              : " Remove labels, commas, or extra words and enter plain numbers (e.g., 10 on line 1, 20 on line 2)."}
                           </div>
                         )}
                         {(consoleOut.stderr.includes("NoSuchElementException") || consoleOut.stderr.includes("EOFError")) && (
                           <div style={{ fontSize: "0.79rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-warning)", marginTop: 4 }}>
-                            Tip: Your program tried to read more input than provided in Custom Input (STDIN) (sent: <code className="cz-inline-code">{stdinPreviewMismatch}</code>).
+                            Tip: Your program tried to read more input than provided in <strong>{exactRunSourceLabel}</strong> (sent: <code className="cz-inline-code">{stdinPreviewMismatch}</code>).
                           </div>
                         )}
                       </div>

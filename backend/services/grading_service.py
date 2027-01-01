@@ -50,22 +50,13 @@ def _eval_single_case(
     memory_limit_mb: int,
     checker_mode: str,
 ) -> dict[str, Any]:
-    clean_stdin = (
-        str(case.get("input", "") or "")
-        .replace("\u00a0", " ")
-        .replace("\ufeff", "")
-        .replace("\u200b", "")
-        .replace("\u200c", "")
-        .replace("\u200d", "")
-        .replace("\u2060", "")
-        .replace("\r\n", "\n")
-        .replace("\r", "\n")
-    )
+    raw_stdin = case.get("input", "")
+    stdin_text = "" if raw_stdin is None else str(raw_stdin)
     try:
         res = runner.execute(
             language=language,
             source_code=source_code,
-            stdin=clean_stdin,
+            stdin=stdin_text,
             time_limit_ms=time_limit_ms,
             memory_limit_mb=memory_limit_mb,
         )

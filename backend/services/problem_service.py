@@ -48,7 +48,10 @@ def _validate_cases(cases: Any, label: str, allow_empty: bool = False) -> tuple[
     for idx, item in enumerate(cases):
         if not isinstance(item, dict):
             return [], f"{label} #{idx + 1} must be an object."
-        inp = sanitize_io_text(item.get("input", ""))
+        raw_inp = item.get("input", "")
+        if raw_inp is not None and not isinstance(raw_inp, str):
+            return [], f"{label} #{idx + 1} input must be plain text."
+        inp = ("" if raw_inp is None else raw_inp).replace("\r\n", "\n").replace("\r", "\n")
         out = sanitize_io_text(item.get("output", ""))
         if out == "":
             return [], f"{label} #{idx + 1} expected output cannot be empty."

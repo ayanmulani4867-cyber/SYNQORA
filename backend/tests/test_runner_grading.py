@@ -425,3 +425,83 @@ def test_sync_fast_path_parallel_grading_and_keepalive_pool(app):
     finally:
         app.config["SYNC_EXECUTION_ENABLED"] = old_sync
         app.config["RUNNER_SUBMIT_CONCURRENCY"] = old_conc
+
+
+def test_sample_vs_custom_input_forwarded_verbatim_without_mutation(app):
+    with app.app_context():
+        seeded = seed_sum_of_two_integers()
+    pid = seeded["problem_id"]
+    make_user(app, "raw@example.com", "raw_u")
+    c, h = login_client(app, "raw@example.com")
+
+    seen = []
+
+    class _CaptureRunner:
+        is_configured = True
+
+        def execute(self, language, source_code, stdin, time_limit_ms, memory_limit_mb):
+            seen.append(stdin)
+            return {
+                "outcome": "ok",
+                "stdout": f"LEN={len(stdin)}\n",
+                "stderr": "",
+                "compile_output": "",
+                "message": "",
+                "runtime_ms": 5,
+                "memory_kb": 1000,
+            }
+
+    old_sync = app.config.get("SYNC_EXECUTION_ENABLED")
+    app.config["SYNC_EXECUTION_ENABLED"] = True
+    try:
+        app.extensions["runner_adapter"] = _CaptureRunner()
+
+        # 1. Sample mode reads authoritative raw sample from MongoDB (never spoofed client stdin)
+        rs = c.post(
+            "/api/runs",
+            json={
+                "problem_id": pid,
+                "language": "java",
+                "source": "public class Main{}",
+                "input_source": "sample",
+                "sample_index": 0,
+                "stdin": "IGNORED_SPOOF",
+            },
+            headers=h,
+        )
+        assert rs.status_code == 200
+        rs_run = rs.get_json()["run"]
+        assert rs_run["input_source"] == "sample"
+        assert rs_run["sample_index"] == 0
+        assert rs_run["stdin"] == "10 20\n"
+        assert seen[-1] == "10 20\n"
+
+        # 2. Out-of-range sample_index & non-string custom stdin rejected cleanly
+        bad_idx = c.post(
+            "/api/runs",
+            json={"problem_id": pid, "language": "java", "source": "class Main{}", "input_source": "sample", "sample_index": 5},
+            headers=h,
+        )
+        assert bad_idx.status_code == 400
+        bad_type = c.post(
+            "/api/runs",
+            json={"problem_id": pid, "language": "java", "source": "class Main{}", "input_source": "custom", "stdin": {"a": 1}},
+            headers=h,
+        )
+        assert bad_type.status_code == 400
+
+        # 3. Custom input is NEVER silently modified (NBSP, BOM, commas, labels, literal \n, CRLF preserved)
+        for raw_val in ["10\n20", "\ufeff10\u00a020", "Input: 10, 20", "10\\n20", "-5\t10\r\n20", ""]:
+            rc = c.post(
+                "/api/runs",
+                json={"problem_id": pid, "language": "java", "source": "class Main{}", "input_source": "custom", "stdin": raw_val},
+                headers=h,
+            )
+            assert rc.status_code == 200
+            rc_run = rc.get_json()["run"]
+            assert rc_run["input_source"] == "custom"
+            assert rc_run["sample_index"] is None
+            assert rc_run["stdin"] == raw_val
+            assert seen[-1] == raw_val
+    finally:
+        app.config["SYNC_EXECUTION_ENABLED"] = old_sync

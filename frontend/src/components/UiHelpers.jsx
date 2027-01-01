@@ -360,3 +360,33 @@ export function normalizeSampleOutput(text, checkerMode = "exact") {
     .map((line) => line.replace(/[ \t]+$/, ""))
     .join("\n");
 }
+
+export function inspectStdinWarnings(value) {
+  const text = value == null ? "" : String(value);
+  if (!text) return [];
+  const warnings = [];
+  if (/[\u00a0\u200b\u200c\u200d\u2060\ufeff]/.test(text)) {
+    warnings.push("Contains invisible Unicode characters (NBSP, BOM, or zero-width space).");
+  }
+  if (/\\[ntr]/.test(text)) {
+    warnings.push("Contains literal escape text like \\n or \\t — press Enter instead of typing backslash escapes.");
+  }
+  if (/^\s*(?:input|output|sample|example)\s*:/im.test(text) || /\b[a-zA-Z]\s*=\s*-?\d/.test(text)) {
+    warnings.push("Contains text labels or assignments (e.g. 'Input:' or 'a = 10'). Use raw values only.");
+  }
+  if (/^\s*[\[{]/.test(text) || /"(?:input|stdin)"\s*:/i.test(text)) {
+    warnings.push("Looks like JSON/bracket formatting instead of plain stdin values.");
+  }
+  if (/\d\s*,\s*-?\d/.test(text)) {
+    warnings.push("Contains comma-separated numbers (e.g. '10, 20'). Java Scanner.nextInt() expects spaces or newlines.");
+  }
+  return warnings;
+}
+
+export function utf8ByteLength(text) {
+  try {
+    return new TextEncoder().encode(String(text ?? "")).length;
+  } catch {
+    return String(text ?? "").length;
+  }
+}

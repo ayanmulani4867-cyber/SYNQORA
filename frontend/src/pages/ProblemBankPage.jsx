@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Archive, CheckCircle2, Edit3, ExternalLink, History, Plus, Trash2, X } from "lucide-react";
 import { apiRequest, formatDateTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
-import { ConfirmModal, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
+import { ConfirmModal, inspectStdinWarnings, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
 
 const ALL_LANGS = [
   { key: "c", label: "C" },
@@ -281,29 +281,39 @@ export default function ProblemBankPage() {
               <p style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)", marginTop: 2 }}>
                 Enter plain stdin values and exact expected stdout only (for example, Input: <code>10 20</code>, Output: <code>30</code> — no labels or commas unless required).
               </p>
-              {form.sample_cases.map((c, idx) => (
-                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, marginTop: 8, alignItems: "start" }}>
-                  <textarea rows={2} placeholder="Sample input" className="cz-textarea" value={c.input} onChange={(e) => {
-                    const next = [...form.sample_cases];
-                    next[idx] = { ...c, input: e.target.value };
-                    setForm({ ...form, sample_cases: next });
-                  }} />
-                  <textarea rows={2} placeholder="Sample output" className="cz-textarea" value={c.output} onChange={(e) => {
-                    const next = [...form.sample_cases];
-                    next[idx] = { ...c, output: e.target.value };
-                    setForm({ ...form, sample_cases: next });
-                  }} />
-                  <button
-                    type="button"
-                    className="cz-icon-btn"
-                    aria-label={`Remove sample case ${idx + 1}`}
-                    disabled={form.sample_cases.length <= 1}
-                    onClick={() => setForm({ ...form, sample_cases: form.sample_cases.filter((_, i) => i !== idx) })}
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              ))}
+              {form.sample_cases.map((c, idx) => {
+                const warnings = inspectStdinWarnings(c.input);
+                return (
+                  <div key={idx} style={{ marginTop: 8 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "start" }}>
+                      <textarea rows={2} placeholder="Sample input" className="cz-textarea" value={c.input} onChange={(e) => {
+                        const next = [...form.sample_cases];
+                        next[idx] = { ...c, input: e.target.value };
+                        setForm({ ...form, sample_cases: next });
+                      }} />
+                      <textarea rows={2} placeholder="Sample output" className="cz-textarea" value={c.output} onChange={(e) => {
+                        const next = [...form.sample_cases];
+                        next[idx] = { ...c, output: e.target.value };
+                        setForm({ ...form, sample_cases: next });
+                      }} />
+                      <button
+                        type="button"
+                        className="cz-icon-btn"
+                        aria-label={`Remove sample case ${idx + 1}`}
+                        disabled={form.sample_cases.length <= 1}
+                        onClick={() => setForm({ ...form, sample_cases: form.sample_cases.filter((_, i) => i !== idx) })}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                    {warnings.length > 0 && (
+                      <div className="cz-ide-input-warn" style={{ marginTop: 4, border: "1px solid #fde68a", borderRadius: 6 }} role="alert">
+                        <strong>Sample {idx + 1} input warning:</strong> {warnings.join(" ")} Raw value: <code>{JSON.stringify(c.input)}</code>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" style={{ marginTop: 8 }} onClick={() => setForm({ ...form, sample_cases: [...form.sample_cases, { input: "", output: "", explanation: "" }] })}>
                 + Add Sample
               </button>
@@ -314,29 +324,39 @@ export default function ProblemBankPage() {
               <p style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)", marginTop: 2 }}>
                 Keep the exact same format as sample cases (plain stdin values and expected stdout only).
               </p>
-              {form.hidden_cases.map((c, idx) => (
-                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, marginTop: 8, alignItems: "start" }}>
-                  <textarea rows={2} placeholder="Hidden input" className="cz-textarea" value={c.input} onChange={(e) => {
-                    const next = [...form.hidden_cases];
-                    next[idx] = { ...c, input: e.target.value };
-                    setForm({ ...form, hidden_cases: next });
-                  }} />
-                  <textarea rows={2} placeholder="Expected output" className="cz-textarea" value={c.output} onChange={(e) => {
-                    const next = [...form.hidden_cases];
-                    next[idx] = { ...c, output: e.target.value };
-                    setForm({ ...form, hidden_cases: next });
-                  }} />
-                  <button
-                    type="button"
-                    className="cz-icon-btn"
-                    aria-label={`Remove hidden case ${idx + 1}`}
-                    disabled={form.hidden_cases.length <= 1}
-                    onClick={() => setForm({ ...form, hidden_cases: form.hidden_cases.filter((_, i) => i !== idx) })}
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              ))}
+              {form.hidden_cases.map((c, idx) => {
+                const warnings = inspectStdinWarnings(c.input);
+                return (
+                  <div key={idx} style={{ marginTop: 8 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "start" }}>
+                      <textarea rows={2} placeholder="Hidden input" className="cz-textarea" value={c.input} onChange={(e) => {
+                        const next = [...form.hidden_cases];
+                        next[idx] = { ...c, input: e.target.value };
+                        setForm({ ...form, hidden_cases: next });
+                      }} />
+                      <textarea rows={2} placeholder="Expected output" className="cz-textarea" value={c.output} onChange={(e) => {
+                        const next = [...form.hidden_cases];
+                        next[idx] = { ...c, output: e.target.value };
+                        setForm({ ...form, hidden_cases: next });
+                      }} />
+                      <button
+                        type="button"
+                        className="cz-icon-btn"
+                        aria-label={`Remove hidden case ${idx + 1}`}
+                        disabled={form.hidden_cases.length <= 1}
+                        onClick={() => setForm({ ...form, hidden_cases: form.hidden_cases.filter((_, i) => i !== idx) })}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                    {warnings.length > 0 && (
+                      <div className="cz-ide-input-warn" style={{ marginTop: 4, border: "1px solid #fde68a", borderRadius: 6 }} role="alert">
+                        <strong>Hidden case {idx + 1} input warning:</strong> {warnings.join(" ")} Raw value: <code>{JSON.stringify(c.input)}</code>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" style={{ marginTop: 8 }} onClick={() => setForm({ ...form, hidden_cases: [...form.hidden_cases, { input: "", output: "" }] })}>
                 + Add Hidden Case
               </button>
