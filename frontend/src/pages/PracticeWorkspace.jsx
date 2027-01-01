@@ -193,7 +193,7 @@ export default function PracticeWorkspace() {
       setShowEscapedSample(false);
       setCustomStdin("");
       customStdinRef.current = "";
-    } else {
+    } else if (problemRef.current?.id !== id) {
       setLoading(true);
     }
     const gen = getSwrGen();
@@ -752,17 +752,17 @@ export default function PracticeWorkspace() {
   return (
     <div className="cz-workspace">
       <header className="cz-ws-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
-          <Link to="/problems" className="cz-btn cz-btn-secondary cz-btn-sm">
+        <div className="cz-ws-header-left">
+          <Link to="/problems" className="cz-btn cz-btn-secondary cz-btn-sm cz-ws-back">
             <ArrowLeft size={14} /> Library
           </Link>
-          <strong style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <strong className="cz-ws-title" title={problem.title}>
             {problem.title}
           </strong>
           <span className={`cz-badge cz-badge-${problem.difficulty}`}>{problem.difficulty}</span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div className="cz-ws-header-actions">
           {user && (
             <>
               {saveState === "saving" && <span className="cz-save-pill saving" role="status">Saving…</span>}
@@ -918,12 +918,11 @@ export default function PracticeWorkspace() {
 
         <section className="cz-ws-right" aria-label="Code editor and console">
           <div className="cz-editor-toolbar">
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div className="cz-editor-toolbar-left">
               <label htmlFor="practice-lang" className="sr-only">Language</label>
               <select
                 id="practice-lang"
-                className="cz-select"
-                style={{ width: 140, padding: "5px 10px" }}
+                className="cz-select cz-editor-lang"
                 value={language}
                 disabled={Boolean(busyAction)}
                 onChange={(e) => setLanguage(e.target.value)}
@@ -934,19 +933,19 @@ export default function PracticeWorkspace() {
               </select>
               <button
                 type="button"
-                className="cz-btn cz-btn-secondary cz-btn-sm"
+                className="cz-btn cz-btn-secondary cz-btn-sm cz-editor-fallback-btn"
                 aria-pressed={usePlainEditor}
                 onClick={() => setUsePlainEditor((v) => !v)}
               >
                 {usePlainEditor ? "Use Monaco Editor" : "Plain Textarea Fallback"}
               </button>
-              <span style={{ fontSize: "0.75rem", color: "var(--cz-text-muted)", fontFamily: "var(--cz-font-mono)" }}>
+              <span className="cz-editor-stats">
                 {source.length} chars · {lineCount} {lineCount === 1 ? "line" : "lines"}
               </span>
             </div>
             <button
               type="button"
-              className="cz-btn cz-btn-secondary cz-btn-sm"
+              className="cz-btn cz-btn-secondary cz-btn-sm cz-editor-clear-btn"
               disabled={Boolean(busyAction)}
               onClick={() => setClearModalOpen(true)}
             >
@@ -1202,7 +1201,7 @@ export default function PracticeWorkspace() {
 
                 {!busyAction && !consoleOut && !subResult && (
                   <span style={{ color: "var(--cz-text-muted)", fontFamily: "var(--cz-font-sans)" }}>
-                    Enter input on the left and click Run Code, or click Submit Solution to grade against hidden test cases.
+                    Enter input and click Run Code, or click Submit Solution to grade against hidden test cases.
                   </span>
                 )}
 

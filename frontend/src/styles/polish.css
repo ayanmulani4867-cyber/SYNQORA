@@ -628,6 +628,16 @@ html {
   color: var(--cz-warning);
 }
 
+@media (max-width: 900px) {
+  .cz-console {
+    max-height: none;
+    overflow: visible;
+  }
+  .cz-console-output {
+    max-height: 360px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

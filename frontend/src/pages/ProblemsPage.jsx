@@ -101,45 +101,46 @@ export default function ProblemsPage() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 8 }}>
+      <div className="cz-page-head">
         <div>
-          <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>Problem Library</h1>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>Problem Library</h1>
+            <span className="cz-badge cz-badge-neutral">{res.total || 0} published</span>
+          </div>
           <p style={{ color: "var(--cz-text-secondary)", fontSize: "0.9rem", marginTop: 4 }}>
             Every practice problem starts with a completely blank editor — write the full program yourself.
           </p>
         </div>
-        <span className="cz-badge cz-badge-neutral">{res.total || 0} published</span>
       </div>
 
-      <section className="cz-card" style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+      <section className="cz-card cz-filter-bar">
         <input
           type="search"
           aria-label="Filter problems by title or topic"
           placeholder="Search title or topic…"
-          className="cz-input"
-          style={{ flex: "1 1 200px" }}
+          className="cz-input cz-filter-search"
           value={inputQ}
           onChange={(e) => setInputQ(e.target.value)}
         />
-        <select aria-label="Filter by topic" className="cz-select" style={{ width: 160 }} value={topic} onChange={(e) => { setTopic(e.target.value); setPage(1); }}>
+        <select aria-label="Filter by topic" className="cz-select cz-filter-select cz-filter-topic" value={topic} onChange={(e) => { setTopic(e.target.value); setPage(1); }}>
           <option value="">All Topics</option>
           {(res.topics || []).map((t) => (
             <option key={t} value={t}>{t}</option>
           ))}
         </select>
-        <select aria-label="Filter by difficulty" className="cz-select" style={{ width: 150 }} value={difficulty} onChange={(e) => { setDifficulty(e.target.value); setPage(1); }}>
+        <select aria-label="Filter by difficulty" className="cz-select cz-filter-select cz-filter-diff" value={difficulty} onChange={(e) => { setDifficulty(e.target.value); setPage(1); }}>
           <option value="">All Difficulties</option>
           <option value="easy">Easy</option>
           <option value="medium">Medium</option>
           <option value="hard">Hard</option>
         </select>
-        <select aria-label="Filter by solved status" className="cz-select" style={{ width: 140 }} value={solved} onChange={(e) => { setSolved(e.target.value); setPage(1); }}>
+        <select aria-label="Filter by solved status" className={`cz-select cz-filter-select cz-filter-status ${hasFilters ? "has-clear" : ""}`} value={solved} onChange={(e) => { setSolved(e.target.value); setPage(1); }}>
           <option value="">All Status</option>
           <option value="solved">Solved</option>
           <option value="unsolved">Unsolved</option>
         </select>
         {hasFilters && (
-          <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={clearFilters}>
+          <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm cz-filter-clear" onClick={clearFilters}>
             <X size={14} /> Clear
           </button>
         )}

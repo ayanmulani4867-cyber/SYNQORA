@@ -575,8 +575,8 @@ export function StrictExamPage() {
   return (
     <div className="cz-workspace">
       <header className="cz-ws-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <strong>{attempt.test_title}</strong>
+        <div className="cz-ws-header-left">
+          <strong className="cz-ws-title">{attempt.test_title}</strong>
           <span className="cz-badge cz-badge-warning">Strict Mode</span>
           <span
             className={`cz-badge ${urgent ? "cz-badge-danger" : "cz-badge-info"}`}
@@ -585,7 +585,7 @@ export function StrictExamPage() {
             <Clock size={14} /> {String(mins).padStart(2, "0")}:{String(secs).padStart(2, "0")}
           </span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div className="cz-ws-header-actions">
           {saveLabel && (
             <span className={`cz-save-pill ${saveState !== "idle" ? saveState : ""}`} role="status">
               {saveLabel}

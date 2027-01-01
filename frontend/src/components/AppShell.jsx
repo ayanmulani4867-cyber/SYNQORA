@@ -422,7 +422,7 @@ export default function AppShell({ children, onOpenJoinTest }) {
                   <span className="cz-avatar" aria-hidden="true">
                     {initials}
                   </span>
-                  <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span className="cz-profile-name">
                     {user.display_name || user.username}
                   </span>
                 </button>
