@@ -1,7 +1,7 @@
-# CodeZero — Project Specification
+# SYNQORA — Project Specification
 
 ## Problem Statement
-Academic programming exams often rely on loose scripts, local compilers, or cluttered platforms that leak boilerplate code and lack strict classroom workflows. CodeZero is a focused online programming exam and practice platform where students write complete programs from a blank editor, faculty run timed classroom tests using six-digit join codes, an isolated runner grades hidden test cases, and admins govern accounts, approvals, and public content.
+Academic programming exams often rely on loose scripts, local compilers, or cluttered platforms that leak boilerplate code and lack strict classroom workflows. SYNQORA is a focused online programming exam and practice platform where students write complete programs from a blank editor, faculty run timed classroom tests using six-digit join codes, an isolated runner grades hidden test cases, and admins govern accounts, approvals, and public content.
 
 ## Objectives
 1. Enforce full-program problem solving: every new user, question, language, and attempt starts with zero starter code characters.

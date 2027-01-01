@@ -1,4 +1,4 @@
-# CodeZero — Demonstration Script (8–10 Minutes)
+# SYNQORA — Demonstration Script (8–10 Minutes)
 
 > **Safety**: Always run demonstrations using synthetic accounts and local test/demo data. Never reset or modify real student records.
 

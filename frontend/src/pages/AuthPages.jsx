@@ -13,7 +13,7 @@ function AuthShell({ title, subtitle, children }) {
           <span className="cz-brand-badge" aria-hidden="true">
             &lt;/&gt;
           </span>
-          <span>CodeZero</span>
+          <span>SYNQORA</span>
         </Link>
         <h1 style={{ fontSize: "1.4rem", fontWeight: 700, letterSpacing: "-0.02em" }}>{title}</h1>
         {subtitle && (
@@ -78,7 +78,7 @@ export function LoginPage() {
   }
 
   return (
-    <AuthShell title="Sign in to CodeZero" subtitle="Use your verified email or username.">
+    <AuthShell title="Sign in to SYNQORA" subtitle="Use your verified email or username.">
       <form className="cz-form-grid" onSubmit={onSubmit}>
         {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
         <div className="cz-field">

@@ -386,7 +386,7 @@ def build_export_bytes(actor: dict[str, Any], test_id: str, fmt: str) -> tuple[b
         writer.writerow([])
         writer.writerow(headers)
         writer.writerows(data_rows)
-        return buf.getvalue().encode("utf-8-sig"), "text/csv; charset=utf-8", f"codezero-results-v{version}.csv", 200
+        return buf.getvalue().encode("utf-8-sig"), "text/csv; charset=utf-8", f"synqora-results-v{version}.csv", 200
 
     if fmt_clean == "xlsx":
         wb = Workbook()
@@ -399,14 +399,14 @@ def build_export_bytes(actor: dict[str, Any], test_id: str, fmt: str) -> tuple[b
             ws.append(row)
         out = io.BytesIO()
         wb.save(out)
-        return out.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", f"codezero-results-v{version}.xlsx", 200
+        return out.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", f"synqora-results-v{version}.xlsx", 200
 
     if fmt_clean == "pdf":
         out = io.BytesIO()
         doc = SimpleDocTemplate(out, pagesize=landscape(letter), topMargin=36, bottomMargin=36)
         styles = getSampleStyleSheet()
         elements = [
-            Paragraph(f"CodeZero Test Report — {title}", styles["Title"]),
+            Paragraph(f"SYNQORA Test Report — {title}", styles["Title"]),
             Paragraph(f"Max Marks: {max_marks} | Scoring: {res['scoring_mode']} | Version: v{version} | Date: {pub_date}", styles["Normal"]),
             Spacer(1, 14),
         ]
@@ -428,6 +428,6 @@ def build_export_bytes(actor: dict[str, Any], test_id: str, fmt: str) -> tuple[b
         )
         elements.append(tbl)
         doc.build(elements)
-        return out.getvalue(), "application/pdf", f"codezero-results-v{version}.pdf", 200
+        return out.getvalue(), "application/pdf", f"synqora-results-v{version}.pdf", 200
 
     return None, None, "Unsupported export format. Use csv, xlsx, or pdf.", 400

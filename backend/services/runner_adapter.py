@@ -235,7 +235,7 @@ class RunnerAdapter:
         raise RunnerUnavailableError("Runner polling timed out before completion.")
 
     def normalize_result(self, raw: dict[str, Any]) -> dict[str, Any]:
-        """Normalize a Judge0-style response into CodeZero's internal execution schema."""
+        """Normalize a Judge0-style response into SYNQORA's internal execution schema."""
         status_obj = raw.get("status") or {}
         status_id = int(status_obj.get("id", 0))
         status_desc = str(status_obj.get("description") or "Unknown")

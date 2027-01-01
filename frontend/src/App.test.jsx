@@ -5,7 +5,7 @@ import App from "./App.jsx";
 import { InlineCodeText, RoleGuard } from "./components/UiHelpers.jsx";
 import { AuthProvider } from "./context/AuthContext.jsx";
 
-describe("CodeZero dashboard shell & polish tests", () => {
+describe("SYNQORA dashboard shell & polish tests", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.stubGlobal(
@@ -51,7 +51,7 @@ describe("CodeZero dashboard shell & polish tests", () => {
   it("renders dashboard shell with empty state and no hardcoded personal names or scores", async () => {
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: /^CodeZero$/i })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: /^SYNQORA$/i })).toBeInTheDocument();
     });
     expect(screen.getByRole("link", { name: /Explore Problems/i })).toBeInTheDocument();
     await waitFor(() => {

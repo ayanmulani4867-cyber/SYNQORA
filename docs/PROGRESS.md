@@ -1,4 +1,4 @@
-# CodeZero — Progress Log
+# SYNQORA — Progress Log
 
 ## Status Summary
 - **Current Stage**: Phases 01–15 implemented locally; performing final live browser visual review (1440 / 768 / 390 px) and final Git checkpoint.

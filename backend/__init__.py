@@ -1,1 +1,1 @@
-"""CodeZero backend package."""
+"""SYNQORA backend package."""

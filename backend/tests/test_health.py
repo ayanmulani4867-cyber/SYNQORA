@@ -10,7 +10,7 @@ def test_health_returns_ok(client):
     assert res.status_code == 200
     body = res.get_json()
     assert body["status"] == "ok"
-    assert body["service"] == "codezero-api"
+    assert body["service"] == "synqora-api"
     assert "timestamp" in body
 
 

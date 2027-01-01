@@ -1,4 +1,4 @@
-# Multi-stage production image for CodeZero (React SPA + Flask API / background worker).
+# Multi-stage production image for SYNQORA (React SPA + Flask API / background worker).
 # The same image runs either:
 #   - API + built React UI: gunicorn -c deploy/gunicorn.conf.py "backend.app:create_app()"
 #   - Background worker:    python -m backend.worker
@@ -27,11 +27,11 @@ COPY backend/ ./backend/
 COPY deploy/gunicorn.conf.py ./deploy/gunicorn.conf.py
 COPY --from=frontend-build /src/frontend/dist ./frontend/dist
 
-RUN addgroup --system codezero \
-    && adduser --system --ingroup codezero --home /home/codezero codezero \
-    && chown -R codezero:codezero /app
+RUN addgroup --system synqora \
+    && adduser --system --ingroup synqora --home /home/synqora synqora \
+    && chown -R synqora:synqora /app
 
-USER codezero
+USER synqora
 
 EXPOSE 5000
 

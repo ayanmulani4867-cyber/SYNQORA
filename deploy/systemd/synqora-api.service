@@ -1,0 +1,19 @@
+[Unit]
+Description=SYNQORA Gunicorn API Server
+After=network-online.target mongod.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=synqora
+Group=synqora
+WorkingDirectory=/opt/synqora
+EnvironmentFile=/etc/synqora/app.env
+ExecStart=/opt/synqora/.venv/bin/gunicorn -c deploy/gunicorn.conf.py "backend.app:create_app()"
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

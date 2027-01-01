@@ -1,4 +1,4 @@
-"""CodeZero background worker (Redis Streams consumer group + MongoDB reconciliation + exam sweeps).
+"""SYNQORA background worker (Redis Streams consumer group + MongoDB reconciliation + exam sweeps).
 
 Run with:
     python -m backend.worker
@@ -20,7 +20,7 @@ from backend.services.execution_service import process_grading_job
 from backend.services.queue_service import ensure_consumer_group, reconcile_missed_jobs, stream_key
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [worker] %(levelname)s %(message)s")
-logger = logging.getLogger("codezero.worker")
+logger = logging.getLogger("synqora.worker")
 
 _RUNNING = True
 
@@ -100,7 +100,7 @@ def main() -> None:
     app = create_app()
     counter = {"count": 0}
     need_group = True
-    logger.info("Starting CodeZero worker (%s)", app.config["WORKER_CONSUMER_NAME"])
+    logger.info("Starting SYNQORA worker (%s)", app.config["WORKER_CONSUMER_NAME"])
 
     while _RUNNING:
         try:

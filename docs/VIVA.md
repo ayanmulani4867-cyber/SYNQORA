@@ -1,11 +1,11 @@
-# CodeZero — 15 Viva Questions & Grounded Answers
+# SYNQORA — 15 Viva Questions & Grounded Answers
 
-1. **Why is CodeZero alive (`/api/health` = 200) even when MongoDB or Redis is down (`/api/ready` = 503)?**
+1. **Why is SYNQORA alive (`/api/health` = 200) even when MongoDB or Redis is down (`/api/ready` = 503)?**
    `liveness()` in `backend/routes/health.py` checks only that Flask can respond to HTTP, while `readiness()` calls `check_dependencies()` in `backend/extensions.py` to ping MongoDB and Redis with short timeouts and returns `503` without revealing URIs or credentials.
 2. **Why does MongoDB remain authoritative while Redis is temporary?**
    Every durable entity (`users`, `problem_versions`, `grading_jobs`, `test_attempts`, `test_results`) lives in MongoDB (`backend/db_indexes.py`). Redis only holds TTL/ephemeral coordination (`otp`, `rl`, `join_code`, stream delivery, cache). Losing Redis never reopens an exam or erases marks.
 3. **How do you prevent untrusted student code from compromising the Flask server?**
-   CodeZero never runs `subprocess`, `eval`, or `exec` on student code. `RunnerAdapter` in `backend/services/runner_adapter.py` sends base64-encoded code and stdin only to an operator-configured isolated HTTP endpoint (`RUNNER_URL`), returning `503` when unconfigured.
+   SYNQORA never runs `subprocess`, `eval`, or `exec` on student code. `RunnerAdapter` in `backend/services/runner_adapter.py` sends base64-encoded code and stdin only to an operator-configured isolated HTTP endpoint (`RUNNER_URL`), returning `503` when unconfigured.
 4. **Why aren't Judge0 language IDs hardcoded?**
    `RunnerAdapter.discover_languages()` queries `GET {RUNNER_URL}/languages` dynamically and resolves Python 3, C, C++, and Java compilers against installed names.
 5. **How are OTP codes generated, stored, and protected against brute force?**

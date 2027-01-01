@@ -1,4 +1,4 @@
-# CodeZero — REST API Reference
+# SYNQORA — REST API Reference
 
 All endpoints live under `/api`. Authenticated writes require `X-CSRF-Token` matching the server session CSRF token (`cz_csrf` cookie / login response).
 

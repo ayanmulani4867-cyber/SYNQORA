@@ -15,7 +15,7 @@ def test_spa_serving_and_api_404_isolation(tmp_path: Path):
     dist = tmp_path / "dist"
     assets = dist / "assets"
     assets.mkdir(parents=True)
-    (dist / "index.html").write_text("<!doctype html><html><body>CodeZero SPA</body></html>", encoding="utf-8")
+    (dist / "index.html").write_text("<!doctype html><html><body>SYNQORA SPA</body></html>", encoding="utf-8")
     (assets / "app-abc123.js").write_text("console.log('ok');", encoding="utf-8")
 
     app = create_app(
@@ -29,12 +29,12 @@ def test_spa_serving_and_api_404_isolation(tmp_path: Path):
 
     root = client.get("/")
     assert root.status_code == 200
-    assert b"CodeZero SPA" in root.data
+    assert b"SYNQORA SPA" in root.data
     assert root.headers.get("Cache-Control") == "no-cache"
 
     route = client.get("/problems/two-sum")
     assert route.status_code == 200
-    assert b"CodeZero SPA" in route.data
+    assert b"SYNQORA SPA" in route.data
 
     js = client.get("/assets/app-abc123.js")
     assert js.status_code == 200

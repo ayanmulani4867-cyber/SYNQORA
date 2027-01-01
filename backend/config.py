@@ -1,4 +1,4 @@
-"""Explicit configuration loader for CodeZero (reads root .env)."""
+"""Explicit configuration loader for SYNQORA (reads root .env)."""
 
 from __future__ import annotations
 
@@ -43,14 +43,14 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     is_testing = bool((overrides or {}).get("TESTING")) or app_env == "test"
 
     default_db = (
-        os.environ.get("TEST_MONGO_DB", "codezero_test")
+        os.environ.get("TEST_MONGO_DB", "synqora_test")
         if is_testing
-        else os.environ.get("MONGO_DB", "codezero")
+        else os.environ.get("MONGO_DB", "synqora")
     )
     default_ns = (
-        os.environ.get("TEST_REDIS_NAMESPACE", "codezero_test")
+        os.environ.get("TEST_REDIS_NAMESPACE", "synqora_test")
         if is_testing
-        else os.environ.get("REDIS_NAMESPACE", "codezero")
+        else os.environ.get("REDIS_NAMESPACE", "synqora")
     )
 
     secret_key = os.environ.get("SECRET_KEY", "").strip()
@@ -88,10 +88,10 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         ),
         "MONGO_URI": os.environ.get("MONGO_URI", "mongodb://127.0.0.1:27017"),
         "MONGO_DB": default_db.strip(),
-        "TEST_MONGO_DB": os.environ.get("TEST_MONGO_DB", "codezero_test").strip(),
+        "TEST_MONGO_DB": os.environ.get("TEST_MONGO_DB", "synqora_test").strip(),
         "REDIS_URL": os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
         "REDIS_NAMESPACE": default_ns.strip(),
-        "TEST_REDIS_NAMESPACE": os.environ.get("TEST_REDIS_NAMESPACE", "codezero_test").strip(),
+        "TEST_REDIS_NAMESPACE": os.environ.get("TEST_REDIS_NAMESPACE", "synqora_test").strip(),
         "SESSION_TTL_SECONDS": max(300, _as_int(os.environ.get("SESSION_TTL_SECONDS"), 28800)),
         "SESSION_COOKIE_NAME": os.environ.get("SESSION_COOKIE_NAME", "cz_session"),
         "CSRF_COOKIE_NAME": os.environ.get("CSRF_COOKIE_NAME", "cz_csrf"),
@@ -115,8 +115,8 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "RUNNER_POLL_INTERVAL_SECONDS": max(
             0.05, _as_float(os.environ.get("RUNNER_POLL_INTERVAL_SECONDS"), 0.5)
         ),
-        "WORKER_STREAM_NAME": os.environ.get("WORKER_STREAM_NAME", "codezero:jobs").strip(),
-        "WORKER_GROUP_NAME": os.environ.get("WORKER_GROUP_NAME", "codezero-workers").strip(),
+        "WORKER_STREAM_NAME": os.environ.get("WORKER_STREAM_NAME", "synqora:jobs").strip(),
+        "WORKER_GROUP_NAME": os.environ.get("WORKER_GROUP_NAME", "synqora-workers").strip(),
         "WORKER_CONSUMER_NAME": os.environ.get("WORKER_CONSUMER_NAME", "worker-1").strip(),
         "WORKER_LEASE_SECONDS": max(10, _as_int(os.environ.get("WORKER_LEASE_SECONDS"), 60)),
         "WORKER_MAX_RETRIES": max(1, _as_int(os.environ.get("WORKER_MAX_RETRIES"), 3)),

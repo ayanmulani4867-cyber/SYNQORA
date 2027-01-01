@@ -1,12 +1,12 @@
 services:
   mongo:
     image: mongo:7.0
-    container_name: codezero-mongo
+    container_name: synqora-mongo
     restart: unless-stopped
     ports:
       - "127.0.0.1:27017:27017"
     volumes:
-      - codezero_mongo_data:/data/db
+      - synqora_mongo_data:/data/db
     healthcheck:
       test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok' | grep -q 1"]
       interval: 10s
@@ -16,13 +16,13 @@ services:
 
   redis:
     image: redis:7.4-alpine
-    container_name: codezero-redis
+    container_name: synqora-redis
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
-      - codezero_redis_data:/data
+      - synqora_redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -31,5 +31,5 @@ services:
       start_period: 5s
 
 volumes:
-  codezero_mongo_data:
-  codezero_redis_data:
+  synqora_mongo_data:
+  synqora_redis_data:

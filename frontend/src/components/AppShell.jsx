@@ -169,7 +169,7 @@ export default function AppShell({ children, onOpenJoinTest }) {
             <span className="cz-brand-badge" aria-hidden="true">
               &lt;/&gt;
             </span>
-            <span>CodeZero</span>
+            <span>SYNQORA</span>
           </Link>
           {drawerOpen && (
             <button

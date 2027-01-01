@@ -40,7 +40,7 @@ def get_redis() -> redis.Redis:
 
 def redis_key(*parts: str) -> str:
     """Build a namespaced Redis key so test and dev data never collide."""
-    ns = current_app.config.get("REDIS_NAMESPACE", "codezero")
+    ns = current_app.config.get("REDIS_NAMESPACE", "synqora")
     clean = [str(p).strip(":") for p in parts if str(p).strip(":")]
     return ":".join([ns, *clean])
 

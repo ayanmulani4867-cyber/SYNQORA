@@ -267,7 +267,7 @@ export function RoleGuard({ roles, requireApprovedFaculty = false, children }) {
         <span className="cz-guard-icon" aria-hidden="true"><Lock size={24} /></span>
         <h1 style={{ fontSize: "1.3rem", fontWeight: 700 }}>Sign in required</h1>
         <p style={{ color: "var(--cz-text-secondary)", maxWidth: 420 }}>
-          Sign in with a verified CodeZero account to access this page.
+          Sign in with a verified SYNQORA account to access this page.
         </p>
         <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
           <Link to="/login" className="cz-btn cz-btn-primary">Sign In</Link>

@@ -1,6 +1,6 @@
-# CodeZero — Classroom Pilot Report (Local Simulation)
+# SYNQORA — Classroom Pilot Report (Local Simulation)
 
-> **Honesty Note**: All numbers below come from a **bounded local simulation** (`scripts/pilot_load_sim.py`) running Flask test-client workers against local Docker MongoDB 7.0 and Redis 7.4 on `127.0.0.1` (`codezero_test` DB, `codezero_test:` Redis prefix). Simulated threads do **not** represent live human students, real browser network variance, SMTP mail latency, or external Judge0 runner load.
+> **Honesty Note**: All numbers below come from a **bounded local simulation** (`scripts/pilot_load_sim.py`) running Flask test-client workers against local Docker MongoDB 7.0 and Redis 7.4 on `127.0.0.1` (`synqora_test` DB, `synqora_test:` Redis prefix). Simulated threads do **not** represent live human students, real browser network variance, SMTP mail latency, or external Judge0 runner load.
 
 ## Environment
 - Host: Linux x86_64 devbox, Python 3.12.16, Node.js v22.23.5

@@ -1,4 +1,4 @@
-"""Pytest configuration using isolated codezero_test DB and codezero_test: Redis namespace."""
+"""Pytest configuration using isolated synqora_test DB and synqora_test: Redis namespace."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ OTP_RE = re.compile(r"\b(\d{6})\b")
 
 @pytest.fixture(scope="session")
 def _base_app():
-    test_db = os.environ.get("TEST_MONGO_DB", "codezero_test")
-    test_ns = os.environ.get("TEST_REDIS_NAMESPACE", "codezero_test")
-    if test_db in {"codezero", "prod", "production"}:
+    test_db = os.environ.get("TEST_MONGO_DB", "synqora_test")
+    test_ns = os.environ.get("TEST_REDIS_NAMESPACE", "synqora_test")
+    if test_db in {"synqora", "prod", "production"}:
         raise RuntimeError(f"Refusing to run tests against non-test DB '{test_db}'.")
 
     application = create_app(

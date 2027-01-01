@@ -1,4 +1,4 @@
-"""CodeZero Flask application factory."""
+"""SYNQORA Flask application factory."""
 
 from __future__ import annotations
 

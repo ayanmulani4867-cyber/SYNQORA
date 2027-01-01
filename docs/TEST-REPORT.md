@@ -1,4 +1,4 @@
-# CodeZero — Test Report & Feature Audit
+# SYNQORA — Test Report & Feature Audit
 
 ## Automated Test Evidence (Real Commands Run)
 | Suite | Command | Result |

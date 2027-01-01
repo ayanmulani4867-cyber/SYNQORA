@@ -64,12 +64,12 @@ def _issue_otp(purpose: str, subject_id: str, email: str) -> None:
     r.expire(otp_key, OTP_TTL_SECONDS)
 
     subject = (
-        "CodeZero — Verify your email address"
+        "SYNQORA — Verify your email address"
         if purpose == "register"
-        else "CodeZero — Password reset code"
+        else "SYNQORA — Password reset code"
     )
     body = (
-        f"Your CodeZero verification code is: {code}\n\n"
+        f"Your SYNQORA verification code is: {code}\n\n"
         f"This code expires in 5 minutes and can be used once.\n"
         f"If you did not request this, you can safely ignore this email."
     )

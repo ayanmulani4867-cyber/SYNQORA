@@ -1,4 +1,4 @@
-# CodeZero — Architecture & Technology Decisions
+# SYNQORA — Architecture & Technology Decisions
 
 This log records locked stack decisions, pinned supporting dependencies, and design rationales.
 
@@ -16,7 +16,7 @@ This log records locked stack decisions, pinned supporting dependencies, and des
 
 ## ADR-004: Zero Starter Code Policy
 - **Decision**: Problem schemas intentionally forbid any `starter_code` field. Drafts start as `""` (0 characters) per `(user_id, context_type, context_id, problem_id, language)`. Java `public class Main` entry requirements are documented inside the problem statement text.
-- **Rationale**: CodeZero assesses complete program writing including input parsing, data structures, and output formatting.
+- **Rationale**: SYNQORA assesses complete program writing including input parsing, data structures, and output formatting.
 
 ## ADR-005: Opaque Server Sessions + Double-Submit CSRF + Keyed OTP Digests
 - **Decision**: Sessions use 32-byte cryptographically random opaque tokens stored hashed (SHA-256) in MongoDB `sessions` (with Redis lookup cache), sent as `HttpOnly`, `SameSite=Lax`, and `Secure` (when HTTPS / production) cookies. All mutating requests require `X-CSRF-Token` matching the session/cookie CSRF token (`hmac.compare_digest`). OTP codes are generated with `secrets.randbelow(1_000_000)` formatted with leading zeros, stored only as `HMAC-SHA256(SECRET_KEY, purpose:applicant_id:code)` in Redis with 300s TTL, max 5 attempts, 60s resend cooldown, and never logged.
@@ -34,7 +34,7 @@ This log records locked stack decisions, pinned supporting dependencies, and des
 - **Decision**: Scores use Python `Decimal` (rounded only at final total to 2 decimal places using `ROUND_HALF_UP`). Partial mode computes `marks * passed / total` per question; full-only awards marks only when `passed == total`. Zero-case questions cannot be published into tests. Infrastructure errors are surfaced separately and never silently coerced to `0`. Ranking sorts by `rounded_total DESC, elapsed_server_seconds ASC` with standard competition ranks (`1, 1, 3`).
 
 ## ADR-009: Docker Compose Services & Test Isolation
-- **Decision**: Root `compose.yaml` runs **only** `mongo` (`mongo:7.0`) and `redis` (`redis:7.4-alpine`) with named volumes, health checks, and `127.0.0.1`-only port bindings. Automated tests run against dedicated database `codezero_test` and Redis key prefix `codezero_test:`, and destructive pilot fixtures refuse to run against non-test database names.
+- **Decision**: Root `compose.yaml` runs **only** `mongo` (`mongo:7.0`) and `redis` (`redis:7.4-alpine`) with named volumes, health checks, and `127.0.0.1`-only port bindings. Automated tests run against dedicated database `synqora_test` and Redis key prefix `synqora_test:`, and destructive pilot fixtures refuse to run against non-test database names.
 
 ## ADR-010: Supporting Library Inventory
 Exact pinned versions are maintained in `backend/requirements.txt` and `frontend/package-lock.json` (updated as phases install packages).

@@ -18,7 +18,7 @@ def liveness():
         jsonify(
             {
                 "status": "ok",
-                "service": "codezero-api",
+                "service": "synqora-api",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
         ),

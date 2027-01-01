@@ -1,4 +1,4 @@
-"""Production Gunicorn WSGI configuration for CodeZero Flask API."""
+"""Production Gunicorn WSGI configuration for SYNQORA Flask API."""
 
 import os
 

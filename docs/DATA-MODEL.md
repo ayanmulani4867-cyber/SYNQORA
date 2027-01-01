@@ -1,4 +1,4 @@
-# CodeZero — Data Model & Storage Boundary
+# SYNQORA — Data Model & Storage Boundary
 
 ## MongoDB (Authoritative Permanent Store)
 | Collection | Purpose | Key Unique / Query Indexes |
@@ -24,13 +24,13 @@
 | `worker_heartbeats` | Worker liveness for admin health view | `uq_worker_name` |
 
 ## Redis (Temporary Coordination Only)
-All keys are prefixed by `REDIS_NAMESPACE` (`codezero:` in dev/prod, `codezero_test:` in tests).
+All keys are prefixed by `REDIS_NAMESPACE` (`synqora:` in dev/prod, `synqora_test:` in tests).
 - `<ns>:otp:<purpose>:<subject_id>` (hash, TTL 300s): keyed HMAC-SHA256 digest, nonce, attempt counter (max 5).
 - `<ns>:otp_cd:<purpose>:<subject_id>` (TTL 60s): resend cooldown.
 - `<ns>:sess:<token_hash>` (hash, session TTL): fast session mirror (MongoDB remains authoritative for revocation).
 - `<ns>:rl:<bucket>` (fixed-window counter): rate limiting (`reg_ip`, `login_ip`, `join_u_bad`, `join_ip_bad`, `run`, `submit`).
 - `<ns>:join_code:<code>` (`SET NX EX`): fast room-code collision guard backing MongoDB's unique `active_join_code`.
-- `<ns>:<WORKER_STREAM_NAME>`: Redis Stream consumer group (`codezero-workers`) delivering grading jobs persisted first in MongoDB.
+- `<ns>:<WORKER_STREAM_NAME>`: Redis Stream consumer group (`synqora-workers`) delivering grading jobs persisted first in MongoDB.
 - `<ns>:cache:public_leaderboard` (TTL 30s): short-TTL leaderboard read cache.
 
 ## Scoring & Submission Lifecycle

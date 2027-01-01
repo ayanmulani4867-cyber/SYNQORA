@@ -1,4 +1,4 @@
-# CodeZero
+# SYNQORA
 
 Online programming practice and timed classroom examination platform built strictly with **React.js (JavaScript + Vanilla CSS + Vite)**, **Python Flask**, **MongoDB (PyMongo)**, and **Redis (redis-py)**.
 

@@ -84,7 +84,7 @@ function StudentDashboard({ user, onOpenJoinTest }) {
       <section className="cz-hero" aria-label="Welcome banner">
         <div>
           <p className="cz-hero-kicker">{user ? "Welcome back," : "Welcome to"}</p>
-          <h1>{user ? user.display_name || user.username : "CodeZero"}</h1>
+          <h1>{user ? user.display_name || user.username : "SYNQORA"}</h1>
           <p className="cz-hero-subtitle">
             {user
               ? "Continue your coding journey from a blank editor and build complete programs."

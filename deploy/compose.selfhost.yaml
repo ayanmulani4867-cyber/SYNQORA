@@ -13,7 +13,7 @@ services:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Set MONGO_INITDB_ROOT_USERNAME in .env.deploy}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env.deploy}
     volumes:
-      - codezero_mongo_selfhost:/data/db
+      - synqora_mongo_selfhost:/data/db
     networks:
       - internal
     healthcheck:
@@ -29,7 +29,7 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.deploy}
     volumes:
-      - codezero_redis_selfhost:/data
+      - synqora_redis_selfhost:/data
     networks:
       - internal
     healthcheck:
@@ -50,7 +50,7 @@ services:
       PORT: "5000"
       SERVE_FRONTEND: "true"
       TRUST_PROXY: "true"
-      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/${MONGO_DB:-codezero}?authSource=admin
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/${MONGO_DB:-synqora}?authSource=admin
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
     depends_on:
       mongo:
@@ -75,7 +75,7 @@ services:
     env_file:
       - ../.env.deploy
     environment:
-      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/${MONGO_DB:-codezero}?authSource=admin
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/${MONGO_DB:-synqora}?authSource=admin
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
     depends_on:
       mongo:
@@ -92,5 +92,5 @@ networks:
   egress:
 
 volumes:
-  codezero_mongo_selfhost:
-  codezero_redis_selfhost:
+  synqora_mongo_selfhost:
+  synqora_redis_selfhost:

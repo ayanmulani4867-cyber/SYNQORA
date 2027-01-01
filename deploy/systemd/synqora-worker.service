@@ -1,15 +1,15 @@
 [Unit]
-Description=CodeZero Background Grading & Exam Sweep Worker
+Description=SYNQORA Background Grading & Exam Sweep Worker
 After=network-online.target mongod.service redis-server.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=codezero
-Group=codezero
-WorkingDirectory=/opt/codezero
-EnvironmentFile=/etc/codezero/app.env
-ExecStart=/opt/codezero/.venv/bin/python -m backend.worker
+User=synqora
+Group=synqora
+WorkingDirectory=/opt/synqora
+EnvironmentFile=/etc/synqora/app.env
+ExecStart=/opt/synqora/.venv/bin/python -m backend.worker
 Restart=always
 RestartSec=5
 KillSignal=SIGTERM

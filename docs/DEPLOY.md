@@ -1,4 +1,4 @@
-# CodeZero — Deployment Runbook
+# SYNQORA — Deployment Runbook
 
 > **Important**: Nothing in this repository publishes resources, spends money, or uploads student records automatically. Free-tier hosts are **not** guaranteed to meet live 60-student exam capacity.
 
@@ -61,8 +61,8 @@ Uses root [`Dockerfile`](../Dockerfile) and [`railway.json`](../railway.json). R
    - `APP_ENV=production`, `FLASK_DEBUG=0`, `ALLOW_LOCAL_SEED=false`, `COOKIE_SECURE=true`, `TRUST_PROXY=true`, `SERVE_FRONTEND=true`
    - `SECRET_KEY=<64-hex-chars>`
    - `PUBLIC_ORIGIN=https://<your-api-service>.up.railway.app`
-   - `MONGO_URI=${{MongoDB.MONGO_URL}}`, `MONGO_DB=codezero`
-   - `REDIS_URL=${{Redis.REDIS_URL}}`, `REDIS_NAMESPACE=codezero`
+   - `MONGO_URI=${{MongoDB.MONGO_URL}}`, `MONGO_DB=synqora`
+   - `REDIS_URL=${{Redis.REDIS_URL}}`, `REDIS_NAMESPACE=synqora`
    - `WORKER_BLOCK_MS=5000` (optional: lowers idle Redis polling)
    - `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS=true`, `SMTP_FROM`
    - `RUNNER_URL`, `RUNNER_TOKEN`, `RUNNER_AUTH_HEADER` (optional; leave blank for safe HTTP `503`)
@@ -76,8 +76,8 @@ Uses root [`Dockerfile`](../Dockerfile) and [`railway.json`](../railway.json). R
 
 ## Option 3 — ₹0 Forever 24/7 VPS (Requires Card Verification): Oracle Cloud Always Free
 Oracle Cloud Always Free requires a credit/debit card (international online verification; refundable hold) and gives Ubuntu VMs (Mumbai/Hyderabad).
-- **Docker path**: Copy secrets to `/etc/codezero/{mongo,redis,app}.env` and run `docker compose -f deploy/compose.prod.yaml.example up -d --build` behind [`nginx.conf.example`](../deploy/nginx.conf.example) + Certbot TLS. (Both `api` and `worker` join `internal` for DB/Redis and `egress` for outbound SMTP/runner; `mongo` and `redis` stay strictly `internal`.)
-- **Native Ubuntu path**: Install Python 3.12 + `.venv`, build `frontend/dist`, copy [`systemd/codezero-api.service`](../deploy/systemd/codezero-api.service) and [`systemd/codezero-worker.service`](../deploy/systemd/codezero-worker.service) into `/etc/systemd/system/`, enable them with `systemctl enable --now`, and serve `frontend/dist` + `/api` via Nginx.
+- **Docker path**: Copy secrets to `/etc/synqora/{mongo,redis,app}.env` and run `docker compose -f deploy/compose.prod.yaml.example up -d --build` behind [`nginx.conf.example`](../deploy/nginx.conf.example) + Certbot TLS. (Both `api` and `worker` join `internal` for DB/Redis and `egress` for outbound SMTP/runner; `mongo` and `redis` stay strictly `internal`.)
+- **Native Ubuntu path**: Install Python 3.12 + `.venv`, build `frontend/dist`, copy [`systemd/synqora-api.service`](../deploy/systemd/synqora-api.service) and [`systemd/synqora-worker.service`](../deploy/systemd/synqora-worker.service) into `/etc/systemd/system/`, enable them with `systemctl enable --now`, and serve `frontend/dist` + `/api` via Nginx.
 
 ---
 
@@ -92,8 +92,8 @@ Oracle Cloud Always Free requires a credit/debit card (international online veri
 - **Production fail-fast guards**: `APP_ENV=production` refuses to boot with weak/placeholder `SECRET_KEY` (<32 chars) or `ALLOW_LOCAL_SEED=true`. The `seed-local` CLI refuses production.
 
 ## Backup, Restore & Data Retention
-- Run `MONGO_URI="<prod-uri>" ./scripts/backup_restore.sh codezero ./backups` (or `MONGO_CONTAINER=...`) before upgrades or exams.
-- Rehearse restore into a separate DB (`codezero_restore_check`) and verify collection counts before overwriting anything.
+- Run `MONGO_URI="<prod-uri>" ./scripts/backup_restore.sh synqora ./backups` (or `MONGO_CONTAINER=...`) before upgrades or exams.
+- Rehearse restore into a separate DB (`synqora_restore_check`) and verify collection counts before overwriting anything.
 - **Retention guidance** (confirm with college guide): delete raw student email/PRN/source code after the academic retention period via scoped MongoDB queries; keep anonymized aggregate metrics and audit logs without raw source code or secrets.
 - **Runner isolation checklist**: runner host must have no outbound internet (`enable_network: false`), no host credentials, no application volume mounts, CPU/memory/PID limits enforced, and container cleanup after each job.
 
@@ -102,4 +102,4 @@ Oracle Cloud Always Free requires a credit/debit card (international online veri
 - [ ] Live SMTP delivers 6-digit registration OTP to a test mailbox (**requires SMTP credentials**).
 - [ ] Verified student runs Python `a, b = map(int, input().split()); print(a + b)` with `10 20` → `30` (**requires isolated runner**).
 - [ ] Second device joins by 6-digit code, completes attempt, triggers expiry sweep, and faculty downloads CSV/XLSX/PDF report.
-- [ ] Restore rehearsal from `backups/` into `codezero_restore_check` succeeds and matches document counts.
+- [ ] Restore rehearsal from `backups/` into `synqora_restore_check` succeeds and matches document counts.

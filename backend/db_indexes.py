@@ -1,4 +1,4 @@
-"""Idempotent MongoDB index creation for all CodeZero collections."""
+"""Idempotent MongoDB index creation for all SYNQORA collections."""
 
 from __future__ import annotations
 

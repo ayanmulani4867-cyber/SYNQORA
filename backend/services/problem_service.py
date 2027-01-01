@@ -51,7 +51,7 @@ def _validate_cases(cases: Any, label: str, allow_empty: bool = False) -> tuple[
 def _validate_problem_payload(payload: dict[str, Any], require_hidden: bool = False) -> tuple[dict[str, Any] | None, list[dict[str, str]], str | None]:
     # Never allow starter_code to be persisted.
     if "starter_code" in payload or "starterCode" in payload or "template" in payload:
-        return None, [], "Starter code is forbidden by CodeZero policy. Every answer starts blank."
+        return None, [], "Starter code is forbidden by SYNQORA policy. Every answer starts blank."
 
     title = str(payload.get("title") or "").strip()[:140]
     if len(title) < 3:
@@ -311,7 +311,7 @@ def update_problem(actor: dict[str, Any], problem_id: str, payload: dict[str, An
         "hidden_cases": payload.get("hidden_cases"),
     }
     if "starter_code" in payload or "starterCode" in payload or "template" in payload:
-        return {"error": "Starter code is forbidden by CodeZero policy."}, 400
+        return {"error": "Starter code is forbidden by SYNQORA policy."}, 400
 
     # Preserve existing hidden cases for the new immutable version if omitted.
     if merged["hidden_cases"] is None:

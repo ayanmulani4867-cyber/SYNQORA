@@ -21,9 +21,9 @@ from backend.services.problem_service import seed_sum_of_two_integers
 
 
 def run_simulation(participant_counts=(3, 10, 30)) -> list[dict]:
-    test_db = os.environ.get("TEST_MONGO_DB", "codezero_test")
-    test_ns = os.environ.get("TEST_REDIS_NAMESPACE", "codezero_test")
-    if test_db in {"codezero", "prod", "production"}:
+    test_db = os.environ.get("TEST_MONGO_DB", "synqora_test")
+    test_ns = os.environ.get("TEST_REDIS_NAMESPACE", "synqora_test")
+    if test_db in {"synqora", "prod", "production"}:
         raise RuntimeError(f"Refusing to run pilot simulation against '{test_db}'.")
 
     app = create_app(
