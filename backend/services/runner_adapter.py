@@ -630,8 +630,8 @@ class OnlineCompilerAdapter:
 
         payload = {
             "compiler": compiler,
-            "code": source_code or "",
-            "input": stdin or "",
+            "code": "" if source_code is None else str(source_code),
+            "input": "" if stdin is None else str(stdin),
             "time_limit": time_limit_s,
             "memory_limit": mem_mb,
         }

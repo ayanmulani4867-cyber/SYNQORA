@@ -12,6 +12,8 @@ import {
   RotateCcw,
   Save,
   Send,
+  Terminal,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { apiRequest } from "../api.js";
@@ -78,7 +80,7 @@ function sleepAbortable(ms, signal) {
 
 export default function PracticeWorkspace() {
   const { id } = useParams();
-  const { user, runnerConfigured, readyChecked, refreshReady } = useAuth();
+  const { user, loading: authLoading, runnerConfigured, readyChecked, refreshReady } = useAuth();
   const toast = useToast();
   const [problem, setProblem] = useState(null);
   const [language, setLanguage] = useState("python");
@@ -102,8 +104,10 @@ export default function PracticeWorkspace() {
   const [loading, setLoading] = useState(true);
 
   const saveTimerRef = useRef(null);
+  const draftDirtyRef = useRef(false);
   const revRef = useRef(0);
   const sourceRef = useRef("");
+  const stdinRef = useRef("");
   const ctxRef = useRef({ id, language });
   const busyRef = useRef(false);
   const pollAbortRef = useRef(null);
@@ -112,6 +116,7 @@ export default function PracticeWorkspace() {
 
   revRef.current = revision;
   sourceRef.current = source;
+  stdinRef.current = stdin;
   ctxRef.current = { id, language };
 
   const cancelActivePoll = useCallback(() => {
@@ -182,6 +187,7 @@ export default function PracticeWorkspace() {
       saveTimerRef.current = null;
     }
     let active = true;
+    draftDirtyRef.current = false;
     async function loadDraft() {
       setSource("");
       setRevision(0);
@@ -191,12 +197,12 @@ export default function PracticeWorkspace() {
         const res = await apiRequest(
           `/api/drafts?context_type=practice&context_id=global&problem_id=${id}&language=${language}`
         );
-        if (!active) return;
+        if (!active || draftDirtyRef.current) return;
         setSource(res.draft.source || "");
         setRevision(res.draft.revision || 0);
         setSaveState(res.draft.revision > 0 ? "saved" : "idle");
       } catch {
-        if (active) setSaveState("idle");
+        if (active && !draftDirtyRef.current) setSaveState("idle");
       }
     }
     loadDraft();
@@ -264,6 +270,7 @@ export default function PracticeWorkspace() {
 
   function handleCodeChange(nextVal) {
     const val = nextVal ?? "";
+    draftDirtyRef.current = true;
     setSource(val);
     if (!user) return;
     setSaveState("saving");
@@ -355,7 +362,7 @@ export default function PracticeWorkspace() {
     const controller = new AbortController();
     pollAbortRef.current = controller;
     busyRef.current = true;
-    const runStdin = cleanStdinText(stdin);
+    const runStdin = cleanStdinText(stdinRef.current);
 
     setBusyAction("run");
     setStatusNote("Submitting code to isolated runner…");
@@ -543,10 +550,17 @@ export default function PracticeWorkspace() {
   }
 
   const lineCount = source ? source.split("\n").length : 0;
+  const stdinLineCount = stdin ? stdin.split("\n").length : 0;
+  const stdinPreviewMismatch =
+    Boolean(lastRunStdin) && lastRunStdin.length <= 120
+      ? JSON.stringify(lastRunStdin)
+      : lastRunStdin
+        ? `${JSON.stringify(lastRunStdin.slice(0, 120))}…`
+        : '"" (empty)';
   const matchedSampleIdx =
     consoleOut && ["ok", "completed"].includes(consoleOut.outcome) && problem?.sample_cases?.length
       ? problem.sample_cases.findIndex(
-        (c) => String(c.input ?? "").replace(/\r\n/g, "\n").trim() === String(lastRunStdin ?? "").replace(/\r\n/g, "\n").trim()
+        (c) => cleanStdinText(c.input).trim() === cleanStdinText(lastRunStdin).trim()
       )
       : -1;
   const matchedSamplePass =
@@ -635,34 +649,38 @@ export default function PracticeWorkspace() {
           <button
             type="button"
             className="cz-btn cz-btn-secondary cz-btn-sm"
-            disabled={runBlocked || !readyChecked || Boolean(busyAction)}
+            disabled={runBlocked || !readyChecked || authLoading || Boolean(busyAction)}
             onClick={handleRun}
             title={
-              !readyChecked
-                ? "Checking execution runner status…"
-                : runBlocked
-                  ? "Isolated runner not configured yet"
-                  : "Run with custom input (Ctrl+Enter)"
+              authLoading
+                ? "Checking session status…"
+                : !readyChecked
+                  ? "Checking execution runner status…"
+                  : runBlocked
+                    ? "Isolated runner not configured yet"
+                    : "Run code with Custom Input STDIN (Ctrl+Enter)"
             }
           >
             {busyAction === "run" ? <Loader2 size={14} className="cz-spin" /> : <Play size={14} />}
-            {busyAction === "run" ? "Running…" : "Run"}
+            {busyAction === "run" ? "Running…" : "Run Code"}
           </button>
           <button
             type="button"
             className="cz-btn cz-btn-primary cz-btn-sm"
-            disabled={runBlocked || !readyChecked || Boolean(busyAction)}
+            disabled={runBlocked || !readyChecked || authLoading || Boolean(busyAction)}
             onClick={handleSubmit}
             title={
-              !readyChecked
-                ? "Checking execution runner status…"
-                : runBlocked
-                  ? "Isolated runner not configured yet"
-                  : "Grade against hidden test cases"
+              authLoading
+                ? "Checking session status…"
+                : !readyChecked
+                  ? "Checking execution runner status…"
+                  : runBlocked
+                    ? "Isolated runner not configured yet"
+                    : "Submit solution against hidden test cases"
             }
           >
             {busyAction === "submit" ? <Loader2 size={14} className="cz-spin" /> : <Send size={14} />}
-            {busyAction === "submit" ? "Submitting…" : "Submit"}
+            {busyAction === "submit" ? "Submitting…" : "Submit Solution"}
           </button>
         </div>
       </header>
@@ -731,8 +749,10 @@ export default function PracticeWorkspace() {
                     className="cz-btn cz-btn-soft cz-btn-sm"
                     style={{ padding: "3px 8px", fontSize: "0.75rem" }}
                     onClick={() => {
-                      setStdin(c.input ?? "");
-                      toast.info(`Loaded Sample ${idx + 1} into custom input.`, 1600);
+                      const next = cleanStdinText(c.input ?? "");
+                      stdinRef.current = next;
+                      setStdin(next);
+                      toast.info(`Loaded Sample ${idx + 1} into Custom Input (STDIN).`, 1600);
                     }}
                   >
                     Use Input
@@ -857,31 +877,98 @@ export default function PracticeWorkspace() {
           </div>
 
           <div className="cz-console">
-            <div className="cz-field">
-              <label htmlFor="custom-stdin">Custom Input (for Run only)</label>
-              <textarea
-                id="custom-stdin"
-                rows={5}
-                className="cz-textarea"
-                value={stdin}
-                onChange={(e) => setStdin(e.target.value)}
-                placeholder="Enter stdin…"
-              />
-            </div>
-
-            <div className="cz-field" aria-live="polite">
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <label>Output / Submission Result</label>
-                {lastJob && !busyAction && (
+            <div className="cz-ide-pane" aria-label="Custom Input panel">
+              <div className="cz-ide-pane-header">
+                <label htmlFor="custom-stdin" className="cz-ide-pane-title">
+                  <Terminal size={13} aria-hidden="true" />
+                  Custom Input (STDIN)
+                </label>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span className="cz-ide-pane-meta">
+                    {stdin.length > 0 ? `${stdin.length} chars · ${stdinLineCount} ${stdinLineCount === 1 ? "line" : "lines"}` : "Empty"}
+                  </span>
+                  {problem.sample_cases?.[0]?.input !== undefined && (
+                    <button
+                      type="button"
+                      className="cz-btn cz-btn-soft cz-btn-sm"
+                      style={{ padding: "2px 7px", fontSize: "0.72rem" }}
+                      onClick={() => {
+                        const next = cleanStdinText(problem.sample_cases[0].input ?? "");
+                        stdinRef.current = next;
+                        setStdin(next);
+                      }}
+                    >
+                      Sample 1
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="cz-btn cz-btn-secondary cz-btn-sm"
-                    style={{ padding: "2px 8px", fontSize: "0.75rem" }}
-                    onClick={handleCheckPendingStatus}
+                    style={{ padding: "2px 7px", fontSize: "0.72rem" }}
+                    disabled={!stdin}
+                    onClick={() => {
+                      stdinRef.current = "";
+                      setStdin("");
+                    }}
+                    title="Clear custom input"
                   >
-                    <RefreshCw size={12} /> Check Status
+                    <Trash2 size={11} /> Clear
                   </button>
-                )}
+                </div>
+              </div>
+              <textarea
+                id="custom-stdin"
+                rows={5}
+                className="cz-ide-stdin"
+                value={stdin}
+                spellCheck={false}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                onChange={(e) => {
+                  stdinRef.current = e.target.value;
+                  setStdin(e.target.value);
+                }}
+                placeholder={"Enter program input here (supports multiple lines, spaces, tabs, negatives)…\nExample:\n10\n20"}
+              />
+              <div className="cz-ide-pane-foot">
+                Forwarded verbatim to Java, Python, C &amp; C++ stdin when you click Run Code (Ctrl+Enter).
+              </div>
+            </div>
+
+            <div className="cz-ide-pane" aria-live="polite" aria-label="Output Console">
+              <div className="cz-ide-pane-header">
+                <span className="cz-ide-pane-title">Output Console</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  {consoleOut && (
+                    <>
+                      <span className={`cz-badge ${verdictBadgeClass(consoleOut.outcome)}`}>
+                        {formatRunOutcome(consoleOut.outcome)}
+                      </span>
+                      {consoleOut.runtime_ms != null && (
+                        <span className="cz-ide-pane-meta">{consoleOut.runtime_ms} ms</span>
+                      )}
+                      {consoleOut.memory_kb != null && (
+                        <span className="cz-ide-pane-meta">{consoleOut.memory_kb} KB</span>
+                      )}
+                      {typeof consoleOut.stdin_bytes === "number" && (
+                        <span className="cz-ide-pane-meta" title="Exact stdin bytes sent to compiler">
+                          stdin: {consoleOut.stdin_bytes} B
+                        </span>
+                      )}
+                    </>
+                  )}
+                  {lastJob && !busyAction && (
+                    <button
+                      type="button"
+                      className="cz-btn cz-btn-secondary cz-btn-sm"
+                      style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                      onClick={handleCheckPendingStatus}
+                    >
+                      <RefreshCw size={11} /> Check Status
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="cz-sample-box cz-console-output">
                 {busyAction && !consoleOut && (!subResult || ["queued", "grading"].includes(subResult.status)) && (
@@ -893,23 +980,14 @@ export default function PracticeWorkspace() {
 
                 {!busyAction && !consoleOut && !subResult && (
                   <span style={{ color: "var(--cz-text-muted)", fontFamily: "var(--cz-font-sans)" }}>
-                    Run executes against custom input. Submit grades against hidden test cases.
+                    Enter input on the left and click Run Code, or click Submit Solution to grade against hidden test cases.
                   </span>
                 )}
 
                 {consoleOut && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <div className="cz-verdict-row">
-                      <span className={`cz-badge ${verdictBadgeClass(consoleOut.outcome)}`}>
-                        {formatRunOutcome(consoleOut.outcome)}
-                      </span>
-                      {consoleOut.runtime_ms != null && (
-                        <span style={{ fontSize: "0.76rem", color: "var(--cz-text-muted)" }}>{consoleOut.runtime_ms} ms</span>
-                      )}
-                      {consoleOut.memory_kb != null && (
-                        <span style={{ fontSize: "0.76rem", color: "var(--cz-text-muted)" }}>{consoleOut.memory_kb} KB</span>
-                      )}
-                      {matchedSampleIdx >= 0 && (
+                    {matchedSampleIdx >= 0 && (
+                      <div className="cz-verdict-row">
                         <span className={`cz-badge ${matchedSamplePass ? "cz-badge-success" : "cz-badge-danger"}`}>
                           {matchedSamplePass ? (
                             <><CheckCircle2 size={12} /> Matches Sample {matchedSampleIdx + 1}</>
@@ -917,8 +995,8 @@ export default function PracticeWorkspace() {
                             <><XCircle size={12} /> Differs from Sample {matchedSampleIdx + 1}</>
                           )}
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
 
                     {consoleOut.compile_output && (
                       <div>
@@ -942,11 +1020,16 @@ export default function PracticeWorkspace() {
 
                     {consoleOut.stderr && (
                       <div>
-                        <strong style={{ fontSize: "0.78rem", color: "var(--cz-danger)" }}>Stderr:</strong>
+                        <strong style={{ fontSize: "0.78rem", color: "var(--cz-danger)" }}>Errors (stderr):</strong>
                         <pre className="cz-console-pre error">{consoleOut.stderr}</pre>
                         {consoleOut.stderr.includes("InputMismatchException") && (
                           <div style={{ fontSize: "0.79rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-warning)", marginTop: 4 }}>
-                            Tip: <code>Scanner.nextInt()</code> found non-integer text in Custom Input. Remove labels, commas, or extra words and pass plain space-separated numbers (e.g., <code>10 20</code>).
+                            Tip: <code>Scanner.nextInt()</code> received non-integer text. Stdin sent: <code className="cz-inline-code">{stdinPreviewMismatch}</code>. Remove labels, commas, or extra words and enter plain numbers (e.g., <code>10</code> on line 1, <code>20</code> on line 2).
+                          </div>
+                        )}
+                        {(consoleOut.stderr.includes("NoSuchElementException") || consoleOut.stderr.includes("EOFError")) && (
+                          <div style={{ fontSize: "0.79rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-warning)", marginTop: 4 }}>
+                            Tip: Your program tried to read more input than provided in Custom Input (STDIN) (sent: <code className="cz-inline-code">{stdinPreviewMismatch}</code>).
                           </div>
                         )}
                       </div>

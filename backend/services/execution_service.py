@@ -125,12 +125,14 @@ def _maybe_dispatch_inline_fallback(db, job_key: str, enqueued_to_redis: bool) -
 
 
 def serialize_run(doc: dict[str, Any]) -> dict[str, Any]:
+    stdin_val = doc.get("stdin", "") or ""
     return {
         "id": str(doc["_id"]),
         "problem_id": str(doc["problem_id"]) if doc.get("problem_id") else None,
         "language": doc["language"],
         "status": doc["status"],
         "outcome": doc.get("outcome"),
+        "stdin_bytes": len(str(stdin_val).encode("utf-8")),
         "stdout": doc.get("stdout", ""),
         "stderr": doc.get("stderr", ""),
         "compile_output": doc.get("compile_output", ""),

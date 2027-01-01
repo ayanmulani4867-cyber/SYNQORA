@@ -62,14 +62,21 @@ def test_onlinecompiler_auto_selected_and_java_memory_floor():
             )
 
     runner._session = _FakeSession()
-    res = runner.execute("java", "public class Main{}", stdin="10 20", time_limit_ms=1000, memory_limit_mb=128)
+    res = runner.execute("java", "public class Main{}", stdin="10\n20", time_limit_ms=1000, memory_limit_mb=128)
     assert captured["headers"]["Authorization"] == "test-oc-key"  # raw key, no Bearer
     assert captured["json"]["compiler"] == "openjdk-25"
+    assert captured["json"]["input"] == "10\n20"  # multiline stdin preserved verbatim
     assert captured["json"]["memory_limit"] == 512  # Java 25 floor prevents exit code 137
     assert res["outcome"] == "ok"
     assert res["stdout"] == "30\n"
     assert res["runtime_ms"] == 588.5
     assert res["memory_kb"] == 235520
+
+    # Tabs, spaces, negative numbers, and empty stdin preserved verbatim
+    runner.execute("python", "print(1)", stdin="-5\t10\n-20  30")
+    assert captured["json"]["input"] == "-5\t10\n-20  30"
+    runner.execute("c", "int main(){}", stdin="")
+    assert captured["json"]["input"] == ""
 
 
 def test_onlinecompiler_error_classification_and_http_error():

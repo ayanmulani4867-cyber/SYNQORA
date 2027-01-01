@@ -187,18 +187,18 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
     fireEvent.change(editor, { target: { value: "a,b=map(int,input().split())\nprint(a+b)" } });
 
     // Run with default sample input (10 20)
-    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
     await waitFor(() => expect(screen.getByText(/Matches Sample 1/i)).toBeInTheDocument(), { timeout: 3000 });
     expect(document.querySelector(".cz-console-pre")?.textContent?.trim()).toBe("30");
 
     // Change custom input (7 8) and run again
-    const stdinBox = screen.getByLabelText(/Custom Input/i);
+    const stdinBox = screen.getByLabelText(/Custom Input \(STDIN\)/i);
     fireEvent.change(stdinBox, { target: { value: "7 8" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
     await waitFor(() => expect(document.querySelector(".cz-console-pre")?.textContent?.trim()).toBe("15"), { timeout: 3000 });
 
     // Double-click Submit -> only 1 POST sent, displays Accepted & 100% score
-    const submitBtn = screen.getByRole("button", { name: /^Submit$/i });
+    const submitBtn = screen.getByRole("button", { name: /^Submit Solution$/i });
     fireEvent.click(submitBtn);
     fireEvent.click(submitBtn);
     await waitFor(() => expect(screen.getByText(/Score: 100% \(3 \/ 3 passed\)/i)).toBeInTheDocument(), { timeout: 3000 });
@@ -207,16 +207,16 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
 
     // Wrong Answer displays formatted verdict & 0% score
     fireEvent.change(editor, { target: { value: "# WRONG\nprint(30)" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Submit$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Submit Solution$/i }));
     await waitFor(() => expect(screen.getByText(/Score: 0% \(0 \/ 3 passed\)/i)).toBeInTheDocument(), { timeout: 3000 });
     expect(screen.getAllByText(/Wrong Answer/i).length).toBeGreaterThanOrEqual(1);
 
     // Invalid code shows Compilation Error and compiler output
     fireEvent.change(editor, { target: { value: "INVALID(" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
     await waitFor(() => expect(screen.getByText(/SyntaxError: invalid syntax/i)).toBeInTheDocument(), { timeout: 3000 });
     expect(screen.getByText(/Compilation Error/i)).toBeInTheDocument();
-  });
+  }, 15000);
 
   it("recovers from transient /api/ready failure when user clicks Re-check", async () => {
     let readyCalls = 0;
@@ -250,10 +250,10 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
 
     renderWorkspace();
     const recheckBtn = await screen.findByRole("button", { name: /Re-check/i });
-    expect(screen.getByRole("button", { name: /^Run$/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Run Code$/i })).toBeDisabled();
 
     fireEvent.click(recheckBtn);
-    await waitFor(() => expect(screen.getByRole("button", { name: /^Run$/i })).not.toBeDisabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Run Code$/i })).not.toBeDisabled());
     expect(screen.queryByRole("button", { name: /Re-check/i })).not.toBeInTheDocument();
   });
 
@@ -329,10 +329,10 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
     const editor = await screen.findByLabelText(/Mock Monaco editor/i);
     fireEvent.change(editor, { target: { value: "a,b=map(int,input().split())\nprint(a+b)" } });
 
-    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
     await waitFor(() => expect(screen.getByText(/Matches Sample 1/i)).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: /^Submit$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Submit Solution$/i }));
     await waitFor(() => expect(screen.getByText(/Score: 100% \(3 \/ 3 passed\)/i)).toBeInTheDocument());
     expect(pollCalls).toBe(0);
   });
@@ -383,7 +383,7 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
     renderWorkspace();
     const editor = await screen.findByLabelText(/Mock Monaco editor/i);
     fireEvent.change(editor, { target: { value: 'a,b=map(int,input().split())\nprint("Sum =", a+b)' } });
-    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
     await waitFor(() => expect(screen.getByText(/Differs from Sample 1/i)).toBeInTheDocument());
     expect(screen.getByText(/Expected \(Sample 1\):/i)).toBeInTheDocument();
     expect(screen.getByText(/Extra text printed: output ONLY the answer/i)).toBeInTheDocument();
@@ -434,9 +434,126 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
 
     renderWorkspace();
     const editor = await screen.findByLabelText(/Mock Monaco editor/i);
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Run Code$/i })).not.toBeDisabled());
     fireEvent.change(editor, { target: { value: "print(30, end='\\n\\n')" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
     await waitFor(() => expect(screen.getByText(/Differs from Sample 1/i)).toBeInTheDocument());
     expect(screen.getByText(/Actual: "30\\n" vs Expected: "30"/i)).toBeInTheDocument();
+  });
+
+  it("forwards multiline/tab/negative stdin verbatim, handles Clear, and separates stdout/stderr with InputMismatch tip", async () => {
+    const sentStdins = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url, init = {}) => {
+        const u = String(url);
+        const method = (init.method || "GET").toUpperCase();
+        if (u.includes("/api/auth/me")) {
+          return jsonResp({
+            authenticated: true,
+            csrf_token: "csrf-1",
+            user: { id: "u1", username: "student1", role: "student", display_name: "Student 1" },
+          });
+        }
+        if (u.includes("/api/ready")) {
+          return jsonResp({ status: "ready", runner_configured: true, runner_provider: "onlinecompiler", worker_online: true });
+        }
+        if (u.includes(`/api/problems/${SAMPLE_PROBLEM.id}`)) {
+          return jsonResp({ problem: SAMPLE_PROBLEM });
+        }
+        if (u.includes("/api/drafts")) {
+          return jsonResp({ draft: { source: "", revision: 0 } });
+        }
+        if (u === "/api/runs" && method === "POST") {
+          const body = JSON.parse(init.body);
+          sentStdins.push(body.stdin);
+          if (body.stdin === "bad\n20") {
+            return jsonResp({
+              sync: true,
+              job_id: "ime-1",
+              run: {
+                id: "ime-1",
+                status: "completed",
+                outcome: "runtime_error",
+                stdin_bytes: body.stdin.length,
+                stdout: "started\n",
+                stderr: "Exception in thread \"main\" java.util.InputMismatchException\n\tat Main.main(Main.java:6)\n",
+                compile_output: "",
+                message: "",
+                runtime_ms: 210,
+                memory_kb: 200000,
+              },
+            });
+          }
+          if (body.stdin === "") {
+            return jsonResp({
+              sync: true,
+              job_id: "empty-1",
+              run: {
+                id: "empty-1",
+                status: "completed",
+                outcome: "runtime_error",
+                stdin_bytes: 0,
+                stdout: "",
+                stderr: "java.util.NoSuchElementException\n",
+                compile_output: "",
+                message: "",
+                runtime_ms: 190,
+                memory_kb: 200000,
+              },
+            });
+          }
+          const nums = body.stdin.trim().split(/\s+/).map(Number);
+          return jsonResp({
+            sync: true,
+            job_id: "ok-stdin",
+            run: {
+              id: "ok-stdin",
+              status: "completed",
+              outcome: "ok",
+              stdin_bytes: body.stdin.length,
+              stdout: `${nums[0] + nums[1]}\n`,
+              stderr: "",
+              compile_output: "",
+              message: "",
+              runtime_ms: 120,
+              memory_kb: 200000,
+            },
+          });
+        }
+        return jsonResp({});
+      })
+    );
+
+    renderWorkspace();
+    const editor = await screen.findByLabelText(/Mock Monaco editor/i);
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Run Code$/i })).not.toBeDisabled());
+    const stdinBox = screen.getByLabelText(/Custom Input \(STDIN\)/i);
+
+    fireEvent.change(editor, { target: { value: "import java.util.*; public class Main{}" } });
+    fireEvent.change(stdinBox, { target: { value: "10\n20" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
+    await waitFor(() => expect(screen.getByText(/stdin: 5 B/i)).toBeInTheDocument());
+    expect(document.querySelector(".cz-console-pre")?.textContent?.trim()).toBe("30");
+
+    // Multiline negative + tab preserved verbatim
+    fireEvent.change(stdinBox, { target: { value: "-5\t10" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
+    await waitFor(() => expect(document.querySelector(".cz-console-pre")?.textContent?.trim()).toBe("5"));
+
+    // Separate stdout + stderr + InputMismatchException tip showing exact stdin sent
+    fireEvent.change(stdinBox, { target: { value: "bad\n20" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
+    await waitFor(() => expect(screen.getByText(/Errors \(stderr\):/i)).toBeInTheDocument());
+    expect(screen.getByText(/Output \(stdout\):/i)).toBeInTheDocument();
+    expect(screen.getByText(/Scanner\.nextInt\(\)/i)).toBeInTheDocument();
+
+    // Clear button empties stdin and handles NoSuchElementException gracefully
+    fireEvent.click(screen.getByRole("button", { name: /^Clear$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Run Code$/i }));
+    await waitFor(() => expect(screen.getByText(/stdin: 0 B/i)).toBeInTheDocument());
+    expect(screen.getByText(/tried to read more input than provided/i)).toBeInTheDocument();
+
+    expect(sentStdins).toEqual(["10\n20", "-5\t10", "bad\n20", ""]);
   });
 });
