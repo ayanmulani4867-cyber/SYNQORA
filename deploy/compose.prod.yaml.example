@@ -1,5 +1,8 @@
-# Production reference compose (keep secrets outside Git in host env file)
-# MongoDB and Redis remain private on an internal Docker network with authentication.
+# Production reference compose (keep secrets outside Git in host env files).
+# - mongo and redis stay strictly on the private `internal` network (no outbound internet, no host ports).
+# - api and worker join both `internal` (DB/Redis) and `egress` (outbound SMTP OTP + optional RUNNER_URL).
+# - api serves both the built React frontend (frontend/dist) and /api/* same-origin on 127.0.0.1:5000.
+# Place Nginx + TLS (deploy/nginx.conf.example) or Cloudflare Tunnel in front of 127.0.0.1:5000.
 services:
   mongo:
     image: mongo:7.0
@@ -25,16 +28,22 @@ services:
     networks:
       - internal
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 15s
       timeout: 3s
       retries: 6
 
   api:
-    build: .
-    command: [".venv/bin/gunicorn", "-c", "deploy/gunicorn.conf.py", "backend.app:create_app()"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["gunicorn", "-c", "deploy/gunicorn.conf.py", "backend.app:create_app()"]
     restart: unless-stopped
     env_file: /etc/codezero/app.env
+    environment:
+      PORT: "5000"
+      SERVE_FRONTEND: "true"
+      TRUST_PROXY: "true"
     depends_on:
       mongo:
         condition: service_healthy
@@ -44,12 +53,17 @@ services:
       - "127.0.0.1:5000:5000"
     networks:
       - internal
+      - egress
 
   worker:
-    build: .
-    command: [".venv/bin/python", "-m", "backend.worker"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["python", "-m", "backend.worker"]
     restart: unless-stopped
     stop_grace_period: 30s
+    healthcheck:
+      disable: true
     env_file: /etc/codezero/app.env
     depends_on:
       mongo:
@@ -58,10 +72,12 @@ services:
         condition: service_healthy
     networks:
       - internal
+      - egress
 
 networks:
   internal:
     internal: true
+  egress:
 
 volumes:
   codezero_mongo_prod:

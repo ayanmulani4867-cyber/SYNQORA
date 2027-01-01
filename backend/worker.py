@@ -10,6 +10,8 @@ import logging
 import signal
 import time
 
+from redis.exceptions import ResponseError
+
 from backend.app import create_app
 from backend.extensions import get_db, get_redis
 from backend.security import utcnow
@@ -29,7 +31,7 @@ def _handle_signal(signum, _frame):
     _RUNNING = False
 
 
-def run_worker_once(app, processed_counter: dict[str, int]) -> int:
+def run_worker_once(app, processed_counter: dict[str, int], *, ensure_group: bool = True) -> int:
     """Execute one sweep + consumer-group read cycle (also useful for deterministic tests)."""
     count = 0
     with app.app_context():
@@ -40,9 +42,11 @@ def run_worker_once(app, processed_counter: dict[str, int]) -> int:
         group = app.config["WORKER_GROUP_NAME"]
         consumer = app.config["WORKER_CONSUMER_NAME"]
         lease_s = int(app.config.get("WORKER_LEASE_SECONDS", 60))
+        block_ms = int(app.config.get("WORKER_BLOCK_MS", 1000))
         full_stream = stream_key(ns, sn)
 
-        ensure_consumer_group(r, full_stream, group)
+        if ensure_group:
+            ensure_consumer_group(r, full_stream, group)
 
         # Update worker heartbeat for admin health view
         db.worker_heartbeats.update_one(
@@ -65,8 +69,15 @@ def run_worker_once(app, processed_counter: dict[str, int]) -> int:
         if any(sweep.values()):
             logger.info("Exam sweep stats: %s", sweep)
 
-        # Consume messages from Redis Stream
-        messages = r.xreadgroup(group, consumer, {full_stream: ">"}, count=10, block=1000)
+        # Consume messages from Redis Stream (recreate consumer group automatically if Redis was reset)
+        try:
+            messages = r.xreadgroup(group, consumer, {full_stream: ">"}, count=10, block=block_ms)
+        except ResponseError as exc:
+            if "NOGROUP" in str(exc):
+                ensure_consumer_group(r, full_stream, group)
+                messages = r.xreadgroup(group, consumer, {full_stream: ">"}, count=10, block=block_ms)
+            else:
+                raise
         for _stream, entries in messages or []:
             for msg_id, fields in entries:
                 job_key = fields.get("job_key")
@@ -88,12 +99,15 @@ def main() -> None:
 
     app = create_app()
     counter = {"count": 0}
+    need_group = True
     logger.info("Starting CodeZero worker (%s)", app.config["WORKER_CONSUMER_NAME"])
 
     while _RUNNING:
         try:
-            run_worker_once(app, counter)
+            run_worker_once(app, counter, ensure_group=need_group)
+            need_group = False
         except Exception as exc:
+            need_group = True
             logger.warning("Worker loop error (%s); retrying in 2s", exc.__class__.__name__)
             time.sleep(2.0)
 

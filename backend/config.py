@@ -102,6 +102,12 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "WORKER_CONSUMER_NAME": os.environ.get("WORKER_CONSUMER_NAME", "worker-1").strip(),
         "WORKER_LEASE_SECONDS": max(10, _as_int(os.environ.get("WORKER_LEASE_SECONDS"), 60)),
         "WORKER_MAX_RETRIES": max(1, _as_int(os.environ.get("WORKER_MAX_RETRIES"), 3)),
+        "WORKER_BLOCK_MS": min(30000, max(100, _as_int(os.environ.get("WORKER_BLOCK_MS"), 1000))),
+        "SERVE_FRONTEND": _as_bool(os.environ.get("SERVE_FRONTEND"), False),
+        "FRONTEND_DIST_DIR": os.environ.get(
+            "FRONTEND_DIST_DIR", str(ROOT_DIR / "frontend" / "dist")
+        ).strip(),
+        "TRUST_PROXY": _as_bool(os.environ.get("TRUST_PROXY"), default=(app_env == "production")),
         "MAX_CONTENT_LENGTH": 2 * 1024 * 1024,  # 2 MiB max request body
         "JSON_SORT_KEYS": False,
     }

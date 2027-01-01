@@ -7,8 +7,9 @@
 Browser (HTTPS same-origin)
    │
    ▼
-Nginx (HTTPS termination, security headers, static frontend/dist, proxy /api -> 127.0.0.1:5000)
+Nginx / Cloudflare Tunnel / PaaS Router (HTTPS termination -> 127.0.0.1:5000)
    ├──► Gunicorn (deploy/gunicorn.conf.py) serving backend.app:create_app()
+   │       ├──► Built React SPA (frontend/dist) when SERVE_FRONTEND=true (single-container mode)
    │       ├──► MongoDB 7.0 (private internal network, authenticated least-privilege user)
    │       └──► Redis 7.4 (private internal network, requirepass + AOF)
    └──► Worker (python -m backend.worker, separate process, stop_grace_period: 30s)
@@ -16,24 +17,75 @@ Nginx (HTTPS termination, security headers, static frontend/dist, proxy /api -> 
            └──► Approved Isolated Runner API (RUNNER_URL + RUNNER_TOKEN, network-isolated)
 ```
 
-## Required Configuration Names (Store Outside Git in `/etc/codezero/app.env`)
-- `APP_ENV=production`, `FLASK_DEBUG=0`, `COOKIE_SECURE=true`, `ALLOW_LOCAL_SEED=false`
-- `SECRET_KEY` (generated via `secrets.token_hex(32)`)
-- `PUBLIC_ORIGIN` (HTTPS origin)
-- `MONGO_URI` (authenticated least-privilege URI), `MONGO_DB=codezero`
-- `REDIS_URL` (authenticated `redis://:password@...`), `REDIS_NAMESPACE=codezero`
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `SMTP_FROM` (**operator credentials required**)
-- `RUNNER_URL`, `RUNNER_TOKEN`, `RUNNER_AUTH_HEADER` (**operator credentials required**)
+---
 
-## Build, Start Order, Graceful Drain & Rollback
-1. **Build frontend**: `npm --prefix frontend ci && npm --prefix frontend run build` → serve `frontend/dist` from Nginx.
-2. **Start data layer**: `mongo` and `redis` (wait until healthy).
-3. **Initialize indexes**: `.venv/bin/python -m flask --app backend.app init-indexes`.
-4. **Create first admin interactively**: `.venv/bin/python -m flask --app backend.app create-admin`.
-5. **Start API WSGI** (`gunicorn -c deploy/gunicorn.conf.py "backend.app:create_app()"`) — never use `flask run` for live exams.
-6. **Start worker separately**: `.venv/bin/python -m backend.worker`.
-7. **Graceful worker drain**: send `SIGTERM` so the worker completes the active job and marks `worker_heartbeats.status = "stopped"`.
-8. **Rollback**: deploy previous release tag/dist bundle, restart Gunicorn + worker; MongoDB schema additions remain backward-compatible and immutable result/problem versions are never overwritten.
+## Option 1 — ₹0, No Card, No Cloud Account: Self-Host + Cloudflare Quick Tunnel
+Best when you have **no debit/credit card** and want the **whole stack** (UI + API + worker + MongoDB + Redis) online on a real `https://*.trycloudflare.com` URL for a viva or demo.
+
+1. Copy [`deploy/env.deploy.example`](../deploy/env.deploy.example) to `.env.deploy` (git-ignored) and fill in hex random values:
+   ```bash
+   python3 -c "import secrets; print(secrets.token_hex(32))"  # SECRET_KEY
+   python3 -c "import secrets; print(secrets.token_hex(24))"  # MONGO/REDIS passwords (hex only)
+   ```
+2. Start the full stack (serves built React UI + `/api/*` same-origin on `127.0.0.1:5000`):
+   ```bash
+   docker compose --env-file .env.deploy -f deploy/compose.selfhost.yaml up -d --build
+   ```
+3. Initialize indexes and create your first admin interactively:
+   ```bash
+   docker compose --env-file .env.deploy -f deploy/compose.selfhost.yaml exec api flask --app backend.app init-indexes
+   docker compose --env-file .env.deploy -f deploy/compose.selfhost.yaml exec api flask --app backend.app create-admin
+   ```
+4. Expose a free public HTTPS URL (no account required):
+   ```bash
+   cloudflared tunnel --url http://127.0.0.1:5000
+   ```
+5. Put the printed `https://*.trycloudflare.com` URL into `PUBLIC_ORIGIN` in `.env.deploy`, then restart `api`:
+   ```bash
+   docker compose --env-file .env.deploy -f deploy/compose.selfhost.yaml up -d api
+   ```
+- **Caveats**: PC must stay awake/online; the Quick Tunnel URL changes each time `cloudflared` restarts; max ~200 in-flight requests. For local-only HTTP testing (`http://127.0.0.1:5000`), temporarily set `COOKIE_SECURE=false`.
+
+---
+
+## Option 2 — $0, No Card, Cloud URL: Railway Free Plan
+Uses root [`Dockerfile`](../Dockerfile) and [`railway.json`](../railway.json). Railway Free gives `$5/month` resource credit (no card required); **a continuously polling worker stays awake and drains that credit**, so monitor usage during demo weeks.
+
+1. Push this repo to GitHub (confirm `.env`, `.env.deploy`, and `docs/dashboard-reference.png` are **not** committed).
+2. In a Railway project, add:
+   - **MongoDB** template
+   - **Redis** template
+   - **Service 1 (`api`)** from your GitHub repo — uses `railway.json` (`Dockerfile`, `/api/health` check, generates a public HTTPS domain).
+   - **Service 2 (`worker`)** from the same GitHub repo — override Start Command to `python -m backend.worker`, leave public domain disabled, and clear healthcheck path.
+3. Set shared environment variables on **both** `api` and `worker`:
+   - `APP_ENV=production`, `FLASK_DEBUG=0`, `ALLOW_LOCAL_SEED=false`, `COOKIE_SECURE=true`, `TRUST_PROXY=true`, `SERVE_FRONTEND=true`
+   - `SECRET_KEY=<64-hex-chars>`
+   - `PUBLIC_ORIGIN=https://<your-api-service>.up.railway.app`
+   - `MONGO_URI=${{MongoDB.MONGO_URL}}`, `MONGO_DB=codezero`
+   - `REDIS_URL=${{Redis.REDIS_URL}}`, `REDIS_NAMESPACE=codezero`
+   - `WORKER_BLOCK_MS=5000` (optional: lowers idle Redis polling)
+   - `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS=true`, `SMTP_FROM`
+   - `RUNNER_URL`, `RUNNER_TOKEN`, `RUNNER_AUTH_HEADER` (optional; leave blank for safe HTTP `503`)
+4. Run once via Railway CLI or shell inside `api`:
+   ```bash
+   flask --app backend.app init-indexes
+   flask --app backend.app create-admin
+   ```
+
+---
+
+## Option 3 — ₹0 Forever 24/7 VPS (Requires Card Verification): Oracle Cloud Always Free
+Oracle Cloud Always Free requires a credit/debit card (international online verification; refundable hold) and gives Ubuntu VMs (Mumbai/Hyderabad).
+- **Docker path**: Copy secrets to `/etc/codezero/{mongo,redis,app}.env` and run `docker compose -f deploy/compose.prod.yaml.example up -d --build` behind [`nginx.conf.example`](../deploy/nginx.conf.example) + Certbot TLS. (Both `api` and `worker` join `internal` for DB/Redis and `egress` for outbound SMTP/runner; `mongo` and `redis` stay strictly `internal`.)
+- **Native Ubuntu path**: Install Python 3.12 + `.venv`, build `frontend/dist`, copy [`systemd/codezero-api.service`](../deploy/systemd/codezero-api.service) and [`systemd/codezero-worker.service`](../deploy/systemd/codezero-worker.service) into `/etc/systemd/system/`, enable them with `systemctl enable --now`, and serve `frontend/dist` + `/api` via Nginx.
+
+---
+
+## OTP Email (Gmail App Password — Port 587 STARTTLS)
+[`mail_service.py`](../backend/services/mail_service.py) uses `smtplib.SMTP` with `STARTTLS` (**port `587`**, not implicit SSL port `465`):
+- Turn on Google 2-Step Verification → create a 16-character **App Password**.
+- Set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USE_TLS=true`, `SMTP_USERNAME=<your-gmail>`, `SMTP_PASSWORD=<16-char-app-password>`, `SMTP_FROM=<your-gmail>`.
+- For higher daily volume, use **Brevo** or **Resend** SMTP on port `587`. Without `SMTP_HOST`, registration honestly returns HTTP `503`.
 
 ## Backup, Restore & Data Retention
 - Run `scripts/backup_restore.sh codezero ./backups` before upgrades or exams.
@@ -41,11 +93,8 @@ Nginx (HTTPS termination, security headers, static frontend/dist, proxy /api -> 
 - **Retention guidance** (confirm with college guide): delete raw student email/PRN/source code after the academic retention period via scoped MongoDB queries; keep anonymized aggregate metrics and audit logs without raw source code or secrets.
 - **Runner isolation checklist**: runner host must have no outbound internet (`enable_network: false`), no host credentials, no application volume mounts, CPU/memory/PID limits enforced, and container cleanup after each job.
 
-## No-Cost Local Lab Demo Path
-When public hosting is unavailable, demonstrate locally with Docker Compose (`mongo` + `redis`), Flask on `127.0.0.1:5000`, Vite on `127.0.0.1:5173`, worker in a third terminal, and separate browser profiles for Student / Faculty / Admin. Clearly label it a **local demo**.
-
 ## Staging Verification Checklist (Operator-Gated)
-- [ ] `GET /api/ready` returns HTTP `200` with `mongo: ok`, `redis: ok`, and `runner_configured: true`.
+- [ ] `GET /api/ready` returns HTTP `200` with `mongo: ok`, `redis: ok`, and `runner_configured: true` (or `false` if runner intentionally omitted).
 - [ ] Live SMTP delivers 6-digit registration OTP to a test mailbox (**requires SMTP credentials**).
 - [ ] Verified student runs Python `a, b = map(int, input().split()); print(a + b)` with `10 20` → `30` (**requires isolated runner**).
 - [ ] Second device joins by 6-digit code, completes attempt, triggers expiry sweep, and faculty downloads CSV/XLSX/PDF report.

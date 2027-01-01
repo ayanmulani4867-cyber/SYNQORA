@@ -1,0 +1,96 @@
+# Self-hosted full-stack Docker Compose (for laptop, college lab Ubuntu PC, or VPS).
+# Runs MongoDB, Redis, Gunicorn API (serving built React UI + /api same-origin), and background worker.
+# Usage (from repo root, after creating ignored .env.deploy from deploy/env.deploy.example):
+#   docker compose --env-file .env.deploy -f deploy/compose.selfhost.yaml up -d --build
+# Pair with Cloudflare Quick Tunnel (no card / no account needed for demo HTTPS):
+#   cloudflared tunnel --url http://127.0.0.1:5000
+
+services:
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Set MONGO_INITDB_ROOT_USERNAME in .env.deploy}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env.deploy}
+    volumes:
+      - codezero_mongo_selfhost:/data/db
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok' | grep -q 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.deploy}
+    volumes:
+      - codezero_redis_selfhost:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 15s
+      timeout: 3s
+      retries: 6
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["gunicorn", "-c", "deploy/gunicorn.conf.py", "backend.app:create_app()"]
+    restart: unless-stopped
+    env_file:
+      - ../.env.deploy
+    environment:
+      PORT: "5000"
+      SERVE_FRONTEND: "true"
+      TRUST_PROXY: "true"
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/${MONGO_DB:-codezero}?authSource=admin
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks:
+      - internal
+      - egress
+
+  worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["python", "-m", "backend.worker"]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      disable: true
+    env_file:
+      - ../.env.deploy
+    environment:
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongo:27017/${MONGO_DB:-codezero}?authSource=admin
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - internal
+      - egress
+
+networks:
+  internal:
+    internal: true
+  egress:
+
+volumes:
+  codezero_mongo_selfhost:
+  codezero_redis_selfhost:

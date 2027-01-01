@@ -1,0 +1,19 @@
+[Unit]
+Description=CodeZero Background Grading & Exam Sweep Worker
+After=network-online.target mongod.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=codezero
+Group=codezero
+WorkingDirectory=/opt/codezero
+EnvironmentFile=/etc/codezero/app.env
+ExecStart=/opt/codezero/.venv/bin/python -m backend.worker
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

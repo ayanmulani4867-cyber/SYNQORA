@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, send_from_directory
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from backend.cli import register_cli
 from backend.config import load_config
@@ -32,6 +34,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     cfg = load_config(test_config)
     app.config.update(cfg)
 
+    if app.config.get("TRUST_PROXY") and not app.config.get("TESTING"):
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
     timeout_ms = int(app.config["HEALTHCHECK_TIMEOUT_MS"])
     mongo_client = create_mongo_client(app.config["MONGO_URI"], timeout_ms=timeout_ms)
     redis_client = create_redis_client(app.config["REDIS_URL"], timeout_ms=timeout_ms)
@@ -49,9 +54,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     # Auth & CSRF middleware
     @app.before_request
     def _auth_and_csrf():
-        # Skip DB lookup for pure liveness endpoint so /api/health never depends on MongoDB.
+        # Skip DB lookup for non-API static assets and liveness/readiness checks.
         from flask import request as req
-        if req.path == "/api/health" or req.path == "/api/ready":
+        if not req.path.startswith("/api/") or req.path in {"/api/health", "/api/ready"}:
             return None
         load_authenticated_context()
         csrf_err = require_csrf_for_authenticated_write()
@@ -75,6 +80,30 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     app.register_blueprint(admin_bp, url_prefix="/api/admin")
 
     register_cli(app)
+
+    if app.config.get("SERVE_FRONTEND"):
+        dist_dir = Path(app.config["FRONTEND_DIST_DIR"]).resolve()
+        if dist_dir.is_dir():
+
+            @app.route("/", defaults={"asset_path": ""})
+            @app.route("/<path:asset_path>")
+            def _serve_spa(asset_path: str):
+                if asset_path == "api" or asset_path.startswith("api/"):
+                    return jsonify({"error": "Not Found", "message": "API endpoint not found."}), 404
+                if asset_path:
+                    candidate = (dist_dir / asset_path).resolve()
+                    try:
+                        candidate.relative_to(dist_dir)
+                        if candidate.is_file():
+                            resp = send_from_directory(dist_dir, asset_path)
+                            if asset_path.startswith("assets/"):
+                                resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                            return resp
+                    except ValueError:
+                        pass
+                resp = send_from_directory(dist_dir, "index.html")
+                resp.headers["Cache-Control"] = "no-cache"
+                return resp
 
     @app.after_request
     def _security_headers(response):
