@@ -63,12 +63,19 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         "/api/auth/change-password",
     }
 
+    import gzip
+    import time
+    from flask import g, request as req
+
     # Auth & CSRF middleware
     @app.before_request
     def _auth_and_csrf():
         # Skip DB lookup for non-API static assets and liveness/readiness checks.
-        from flask import g, request as req
-        if not req.path.startswith("/api/") or req.path in {"/api/health", "/api/ready"}:
+        path = req.path
+        if not path.startswith("/api/"):
+            return None
+        g._req_start = time.perf_counter()
+        if path in {"/api/health", "/api/ready"}:
             return None
         load_authenticated_context()
         csrf_err = require_csrf_for_authenticated_write()
@@ -79,7 +86,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         if (
             g.current_user is not None
             and g.current_user.get("must_change_password")
-            and req.path not in _PW_CHANGE_ALLOWLIST
+            and path not in _PW_CHANGE_ALLOWLIST
         ):
             return (
                 jsonify(
@@ -152,23 +159,28 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     )
 
     _STATIC_GZIP_CACHE: dict[str, bytes] = {}
+    _TAB_HEADER = app.config.get("TAB_SESSION_HEADER", "X-Synqora-Session")
+    _COOKIE_SECURE = bool(app.config.get("COOKIE_SECURE"))
 
     @app.after_request
     def _security_headers(response):
-        import gzip
-        from flask import request as req
+        path = req.path
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        if req.path.startswith("/api/"):
+        if path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store, private"
             response.headers["Pragma"] = "no-cache"
             vary_existing = response.headers.get("Vary", "")
             vary_parts = {p.strip() for p in vary_existing.split(",") if p.strip()}
-            vary_parts.update({"Cookie", app.config.get("TAB_SESSION_HEADER", "X-Synqora-Session")})
+            vary_parts.update({"Cookie", _TAB_HEADER})
             response.headers["Vary"] = ", ".join(sorted(vary_parts))
-        if app.config.get("COOKIE_SECURE"):
+            req_start = getattr(g, "_req_start", None)
+            if req_start is not None:
+                dur_ms = (time.perf_counter() - req_start) * 1000.0
+                response.headers["Server-Timing"] = f"app;dur={dur_ms:.2f}"
+        if _COOKIE_SECURE:
             response.headers.setdefault(
                 "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
             )
@@ -176,15 +188,15 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         # Skip /api/auth/* so CSRF/session tokens are never compressed alongside reflected input.
         mt = response.mimetype or ""
         if (
-            not req.path.startswith("/api/auth/")
+            not path.startswith("/api/auth/")
             and response.status_code in {200, 201}
             and "gzip" in (req.headers.get("Accept-Encoding") or "").lower()
             and "Content-Encoding" not in response.headers
             and any(mt.startswith(t) for t in _COMPRESSIBLE_TYPES)
         ):
-            is_hashed_asset = req.path.startswith("/assets/") and len(_STATIC_GZIP_CACHE) < 128
-            if is_hashed_asset and req.path in _STATIC_GZIP_CACHE:
-                compressed = _STATIC_GZIP_CACHE[req.path]
+            is_hashed_asset = path.startswith("/assets/") and len(_STATIC_GZIP_CACHE) < 128
+            if is_hashed_asset and path in _STATIC_GZIP_CACHE:
+                compressed = _STATIC_GZIP_CACHE[path]
                 response.direct_passthrough = False
                 response.set_data(compressed)
                 response.headers["Content-Encoding"] = "gzip"
@@ -198,10 +210,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 response.direct_passthrough = False
             raw = response.get_data()
             if len(raw) >= 512:
-                compressed = gzip.compress(raw, compresslevel=5)
+                # Level 6 once for cached static assets; fast level 3 for dynamic JSON (~2.5x less CPU).
+                compressed = gzip.compress(raw, compresslevel=(6 if is_hashed_asset else 3))
                 if len(compressed) < len(raw):
                     if is_hashed_asset:
-                        _STATIC_GZIP_CACHE[req.path] = compressed
+                        _STATIC_GZIP_CACHE[path] = compressed
                     response.set_data(compressed)
                     response.headers["Content-Encoding"] = "gzip"
                     response.headers["Content-Length"] = str(len(compressed))

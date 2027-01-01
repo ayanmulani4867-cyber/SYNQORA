@@ -1,4 +1,6 @@
-export default function ProgressRing({ solved = 0, total = 0, breakdown = null }) {
+import { memo } from "react";
+
+function ProgressRing({ solved = 0, total = 0, breakdown = null }) {
   const pct = total > 0 ? Math.round((solved / total) * 100) : 0;
   const radius = 58;
   const stroke = 12;
@@ -44,7 +46,7 @@ export default function ProgressRing({ solved = 0, total = 0, breakdown = null }
             strokeDasharray={circumference}
             strokeDashoffset={dashOffset}
             transform="rotate(-90 74 74)"
-            style={{ transition: "stroke-dashoffset 0.75s cubic-bezier(0.22, 1, 0.36, 1)" }}
+            style={{ transition: "stroke-dashoffset 0.35s cubic-bezier(0.22, 1, 0.36, 1)" }}
           />
         </svg>
         <div className="cz-ring-center">
@@ -76,3 +78,5 @@ export default function ProgressRing({ solved = 0, total = 0, breakdown = null }
     </div>
   );
 }
+
+export default memo(ProgressRing);

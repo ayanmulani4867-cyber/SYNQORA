@@ -20,7 +20,7 @@ def _pub_mem_key(name: str) -> str:
 def get_public_leaderboard(limit: int = 50, db=None, r_client=None, cache_key: str | None = None, mem_key: str | None = None, testing: bool | None = None) -> list[dict[str, Any]]:
     """Aggregate public practice leaderboard (excludes private exams completely)."""
     from flask import current_app
-    from backend.cache_utils import cache_get, cache_set
+    from backend.cache_utils import cache_get_or_compute
 
     if testing is None:
         testing = bool(current_app.config.get("TESTING"))
@@ -33,127 +33,131 @@ def get_public_leaderboard(limit: int = 50, db=None, r_client=None, cache_key: s
             r_client = get_redis()
         except Exception:
             r_client = None
+    local_db = db if db is not None else get_db()
 
-    if not testing:
-        mem_hit = cache_get(mem_key)
-        if mem_hit is not None:
-            return mem_hit[:limit]
+    def _compute() -> list[dict[str, Any]]:
+        try:
+            if r_client is not None:
+                cached = r_client.get(cache_key)
+                if cached:
+                    return json.loads(cached)
+        except Exception:
+            pass
 
-    try:
-        if r_client is not None:
-            cached = r_client.get(cache_key)
-            if cached:
-                parsed = json.loads(cached)
-                if not testing:
-                    cache_set(mem_key, parsed, ttl_seconds=12.0)
-                return parsed[:limit]
-    except Exception:
-        pass
+        public_prob_ids = [
+            d["_id"] for d in local_db.problems.find({"visibility": "public", "status": "published"}, {"_id": 1})
+        ]
+        if not public_prob_ids:
+            return []
 
-    if db is None:
-        db = get_db()
-    public_prob_ids = [
-        d["_id"] for d in db.problems.find({"visibility": "public", "status": "published"}, {"_id": 1})
-    ]
-    if not public_prob_ids:
-        return []
-
-    pipeline = [
-        {
-            "$match": {
-                "scope": "practice",
-                "verdict": "accepted",
-                "problem_id": {"$in": public_prob_ids},
-            }
-        },
-        {
-            "$group": {
-                "_id": "$user_id",
-                "solved_set": {"$addToSet": "$problem_id"},
-                "accepted_submissions": {"$sum": 1},
-                "last_solved_at": {"$max": "$graded_at"},
-            }
-        },
-        {
-            "$project": {
-                "solved_count": {"$size": "$solved_set"},
-                "accepted_submissions": 1,
-                "last_solved_at": 1,
-            }
-        },
-        {"$sort": {"solved_count": -1, "accepted_submissions": -1}},
-        {"$limit": 100},
-    ]
-    agg = list(db.submissions.aggregate(pipeline))
-    user_ids = [row["_id"] for row in agg]
-    users_map = {
-        u["_id"]: u
-        for u in db.users.find(
-            {"_id": {"$in": user_ids}, "status": "active"},
-            {"display_name": 1, "full_name": 1, "username": 1, "show_in_public_standings": 1},
-        )
-    } if user_ids else {}
-
-    board = []
-    prev_key = None
-    prev_rank = 0
-    idx = 0
-    for row in agg:
-        u = users_map.get(row["_id"])
-        if not u:
-            continue
-        key = (row["solved_count"], row["accepted_submissions"])
-        if key == prev_key:
-            rank = prev_rank
-        else:
-            rank = idx + 1
-            prev_rank = rank
-            prev_key = key
-        idx += 1
-        visible_name = (
-            (u.get("display_name") or u.get("full_name") or u["username"])
-            if u.get("show_in_public_standings", True)
-            else "Anonymous Learner"
-        )
-        board.append(
+        pipeline = [
             {
-                "rank": rank,
-                "user_id": str(u["_id"]),
-                "display_name": visible_name,
-                "solved_count": int(row["solved_count"]),
-                "accepted_submissions": int(row["accepted_submissions"]),
-                "last_solved_at": iso_utc(row.get("last_solved_at")),
-            }
-        )
+                "$match": {
+                    "scope": "practice",
+                    "verdict": "accepted",
+                    "problem_id": {"$in": public_prob_ids},
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$user_id",
+                    "solved_set": {"$addToSet": "$problem_id"},
+                    "accepted_submissions": {"$sum": 1},
+                    "last_solved_at": {"$max": "$graded_at"},
+                }
+            },
+            {
+                "$project": {
+                    "solved_count": {"$size": "$solved_set"},
+                    "accepted_submissions": 1,
+                    "last_solved_at": 1,
+                }
+            },
+            {"$sort": {"solved_count": -1, "accepted_submissions": -1}},
+            {"$limit": 100},
+        ]
+        agg = list(local_db.submissions.aggregate(pipeline))
+        user_ids = [row["_id"] for row in agg]
+        users_map = {
+            u["_id"]: u
+            for u in local_db.users.find(
+                {"_id": {"$in": user_ids}, "status": "active"},
+                {"display_name": 1, "full_name": 1, "username": 1, "show_in_public_standings": 1},
+            )
+        } if user_ids else {}
 
-    try:
-        if r_client is not None:
-            r_client.set(cache_key, json.dumps(board), ex=30)
-    except Exception:
-        pass
-    if not testing:
-        cache_set(mem_key, board, ttl_seconds=12.0)
-    return board[:limit]
+        board = []
+        prev_key = None
+        prev_rank = 0
+        idx = 0
+        for row in agg:
+            u = users_map.get(row["_id"])
+            if not u:
+                continue
+            key = (row["solved_count"], row["accepted_submissions"])
+            if key == prev_key:
+                rank = prev_rank
+            else:
+                rank = idx + 1
+                prev_rank = rank
+                prev_key = key
+            idx += 1
+            visible_name = (
+                (u.get("display_name") or u.get("full_name") or u["username"])
+                if u.get("show_in_public_standings", True)
+                else "Anonymous Learner"
+            )
+            board.append(
+                {
+                    "rank": rank,
+                    "user_id": str(u["_id"]),
+                    "display_name": visible_name,
+                    "solved_count": int(row["solved_count"]),
+                    "accepted_submissions": int(row["accepted_submissions"]),
+                    "last_solved_at": iso_utc(row.get("last_solved_at")),
+                }
+            )
+
+        try:
+            if r_client is not None:
+                r_client.set(cache_key, json.dumps(board), ex=30)
+        except Exception:
+            pass
+        return board
+
+    if testing:
+        return _compute()[:limit]
+    return cache_get_or_compute(mem_key, 12.0, _compute)[:limit]
 
 
 def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
-    """Compute real student metrics directly from MongoDB using projections and parallel queries."""
-    from concurrent.futures import ThreadPoolExecutor
+    """Compute real student metrics using SHARED_IO_POOL and strictly user-namespaced Redis cache."""
     from flask import current_app
+    from backend.cache_utils import SHARED_IO_POOL
     from backend.services.problem_service import get_public_problems_catalog
     from bson import ObjectId
 
     db = get_db()
     uid = user["_id"]
+    my_uid_str = str(uid)
     testing = bool(current_app.config.get("TESTING"))
     lb_cache_key = redis_key("cache", "public_leaderboard")
+    dash_cache_key = redis_key("cache", "dash_student", my_uid_str)
     lb_mem_key = _pub_mem_key("leaderboard")
     try:
         r_client = get_redis()
     except Exception:
         r_client = None
 
-    # Reuse public published problem catalog cache outside TESTING mode to skip a full collection query.
+    # Strictly per-user Redis cache (never in shared process memory) cuts repeat dashboard RTT to 1 Redis GET.
+    if not testing and r_client is not None:
+        try:
+            raw_dash = r_client.get(dash_cache_key)
+            if raw_dash:
+                return json.loads(raw_dash)
+        except Exception:
+            pass
+
     cached_catalog = get_public_problems_catalog(db) if not testing else None
     if cached_catalog is not None:
         cat_items, _ = cached_catalog
@@ -218,25 +222,22 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
             .limit(3)
         )
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        f_acc = pool.submit(_get_accepted)
-        f_att_cnt = pool.submit(db.test_attempts.count_documents, {"user_id": uid})
-        f_lb = pool.submit(get_public_leaderboard, 100, db, r_client, lb_cache_key, lb_mem_key, testing)
-        f_joined = pool.submit(_get_joined)
-        f_rsubs = pool.submit(_get_recent_subs)
-        f_ratts = pool.submit(_get_recent_atts)
+    f_acc = SHARED_IO_POOL.submit(_get_accepted)
+    f_att_cnt = SHARED_IO_POOL.submit(db.test_attempts.count_documents, {"user_id": uid})
+    f_lb = SHARED_IO_POOL.submit(get_public_leaderboard, 100, db, r_client, lb_cache_key, lb_mem_key, testing)
+    f_joined = SHARED_IO_POOL.submit(_get_joined)
+    f_rsubs = SHARED_IO_POOL.submit(_get_recent_subs)
+    f_ratts = SHARED_IO_POOL.submit(_get_recent_atts)
 
-        accepted_subs = f_acc.result()
-        tests_attempted = f_att_cnt.result()
-        board = f_lb.result()
-        joined_ids = f_joined.result()
-        recent_subs = f_rsubs.result()
-        recent_atts = f_ratts.result()
+    accepted_subs = f_acc.result()
+    tests_attempted = f_att_cnt.result()
+    board = f_lb.result()
+    joined_ids = f_joined.result()
+    recent_subs = f_rsubs.result()
+    recent_atts = f_ratts.result()
 
     solved_set = {s["problem_id"] for s in accepted_subs}
     accepted_count = len(accepted_subs)
-
-    my_uid_str = str(uid)
     my_rank = next((row["rank"] for row in board if row["user_id"] == my_uid_str), None)
 
     diff_totals = {"easy": 0, "medium": 0, "hard": 0}
@@ -289,11 +290,10 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
             for t in db.tests.find({"_id": {"$in": att_test_ids}}, {"title": 1})
         }
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_up = pool.submit(_get_upcoming)
-        f_titles = pool.submit(_get_test_titles)
-        upcoming_docs = f_up.result()
-        tests_title_map = f_titles.result()
+    f_up = SHARED_IO_POOL.submit(_get_upcoming)
+    f_titles = SHARED_IO_POOL.submit(_get_test_titles) if att_test_ids else None
+    upcoming_docs = f_up.result()
+    tests_title_map = f_titles.result() if f_titles is not None else {}
 
     upcoming_tests = [
         {
@@ -330,7 +330,7 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
         )
     activity.sort(key=lambda x: x["timestamp"] or "", reverse=True)
 
-    return {
+    payload = {
         "metrics": {
             "problems_solved": len(solved_set),
             "total_public_problems": len(pub_ids),
@@ -347,10 +347,16 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
         "upcoming_tests": upcoming_tests,
         "recent_activity": activity[:6],
     }
+    if not testing and r_client is not None:
+        try:
+            r_client.set(dash_cache_key, json.dumps(payload), ex=10)
+        except Exception:
+            pass
+    return payload
 
 
 def get_faculty_dashboard(user: dict[str, Any]) -> dict[str, Any]:
-    from concurrent.futures import ThreadPoolExecutor
+    from backend.cache_utils import SHARED_IO_POOL
 
     db = get_db()
     uid = user["_id"]
@@ -368,13 +374,12 @@ def get_faculty_dashboard(user: dict[str, Any]) -> dict[str, Any]:
     def _get_batches():
         return list(db.batches.find({"owner_id": uid}, {"_id": 1}).sort("created_at", -1).limit(20))
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        f_tests = pool.submit(_get_tests)
-        f_batches = pool.submit(_get_batches)
-        f_pprobs = pool.submit(db.problems.count_documents, {"owner_id": uid})
-        tests_docs = f_tests.result()
-        batches_docs = f_batches.result()
-        private_problems = f_pprobs.result()
+    f_tests = SHARED_IO_POOL.submit(_get_tests)
+    f_batches = SHARED_IO_POOL.submit(_get_batches)
+    f_pprobs = SHARED_IO_POOL.submit(db.problems.count_documents, {"owner_id": uid})
+    tests_docs = f_tests.result()
+    batches_docs = f_batches.result()
+    private_problems = f_pprobs.result()
 
     test_ids = [t["_id"] for t in tests_docs]
     batch_ids = list({t["batch_id"] for t in tests_docs if t.get("batch_id")})
@@ -414,13 +419,17 @@ def get_faculty_dashboard(user: dict[str, Any]) -> dict[str, Any]:
             counts[row["_id"]] = int(row["count"])
         return counts
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        f_pend = pool.submit(_get_pending)
-        f_viol = pool.submit(_get_violations)
-        f_bc = pool.submit(_get_batch_counts)
+    if test_ids:
+        f_pend = SHARED_IO_POOL.submit(_get_pending)
+        f_viol = SHARED_IO_POOL.submit(_get_violations)
+        f_bc = SHARED_IO_POOL.submit(_get_batch_counts) if batch_ids else None
         pending_evals = f_pend.result()
         violation_events = f_viol.result()
-        batch_counts = f_bc.result()
+        batch_counts = f_bc.result() if f_bc is not None else {}
+    else:
+        pending_evals = 0
+        violation_events = []
+        batch_counts = {}
 
     test_summaries = []
     for t in tests_docs:
@@ -466,7 +475,7 @@ def get_faculty_dashboard(user: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_admin_overview() -> dict[str, Any]:
-    from concurrent.futures import ThreadPoolExecutor
+    from backend.cache_utils import SHARED_IO_POOL
 
     cache_key = redis_key("cache", "admin_overview")
     try:
@@ -491,28 +500,27 @@ def get_admin_overview() -> dict[str, Any]:
     def _get_audits():
         return [serialize_audit(a) for a in db.audit_logs.find({}).sort("created_at", -1).limit(10)]
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        f_users = pool.submit(db.users.count_documents, {})
-        f_pfac = pool.submit(db.users.count_documents, {"role": "faculty", "faculty_status": "pending"})
-        f_pprob = pool.submit(db.problems.count_documents, {"visibility": "public", "status": "published"})
-        f_atests = pool.submit(db.tests.count_documents, {"state": {"$in": ["waiting", "running"]}})
-        f_qjobs = pool.submit(db.grading_jobs.count_documents, {"status": {"$in": ["queued", "processing"]}})
-        f_fjobs = pool.submit(db.grading_jobs.count_documents, {"status": "failed"})
-        f_workers = pool.submit(_get_workers)
-        f_audits = pool.submit(_get_audits)
+    f_users = SHARED_IO_POOL.submit(db.users.count_documents, {})
+    f_pfac = SHARED_IO_POOL.submit(db.users.count_documents, {"role": "faculty", "faculty_status": "pending"})
+    f_pprob = SHARED_IO_POOL.submit(db.problems.count_documents, {"visibility": "public", "status": "published"})
+    f_atests = SHARED_IO_POOL.submit(db.tests.count_documents, {"state": {"$in": ["waiting", "running"]}})
+    f_qjobs = SHARED_IO_POOL.submit(db.grading_jobs.count_documents, {"status": {"$in": ["queued", "processing"]}})
+    f_fjobs = SHARED_IO_POOL.submit(db.grading_jobs.count_documents, {"status": "failed"})
+    f_workers = SHARED_IO_POOL.submit(_get_workers)
+    f_audits = SHARED_IO_POOL.submit(_get_audits)
 
-        payload = {
-            "metrics": {
-                "total_users": f_users.result(),
-                "pending_faculty": f_pfac.result(),
-                "public_problems": f_pprob.result(),
-                "active_tests": f_atests.result(),
-                "queued_jobs": f_qjobs.result(),
-                "failed_jobs": f_fjobs.result(),
-            },
-            "workers": f_workers.result(),
-            "recent_audit_logs": f_audits.result(),
-        }
+    payload = {
+        "metrics": {
+            "total_users": f_users.result(),
+            "pending_faculty": f_pfac.result(),
+            "public_problems": f_pprob.result(),
+            "active_tests": f_atests.result(),
+            "queued_jobs": f_qjobs.result(),
+            "failed_jobs": f_fjobs.result(),
+        },
+        "workers": f_workers.result(),
+        "recent_audit_logs": f_audits.result(),
+    }
     try:
         get_redis().set(cache_key, json.dumps(payload), ex=10)
     except Exception:
@@ -534,47 +542,42 @@ def _invalidate_contests_cache() -> None:
 
 def list_public_contests() -> list[dict[str, Any]]:
     from flask import current_app
-    from backend.cache_utils import cache_get, cache_set
+    from backend.cache_utils import cache_get_or_compute
 
     testing = bool(current_app.config.get("TESTING"))
     mem_key = _pub_mem_key("contests")
-    if not testing:
-        hit = cache_get(mem_key)
-        if hit is not None:
-            return hit
-
     cache_key = redis_key("cache", "public_contests")
-    try:
-        cached = get_redis().get(cache_key)
-        if cached:
-            items = json.loads(cached)
-            if not testing:
-                cache_set(mem_key, items, ttl_seconds=15.0)
-            return items
-    except Exception:
-        pass
-
     db = get_db()
-    docs = list(db.public_contests.find({}).sort("start_at", -1).limit(50))
-    items = [
-        {
-            "id": str(d["_id"]),
-            "title": d["title"],
-            "description": d.get("description", ""),
-            "status": d.get("status", "scheduled"),
-            "start_at": iso_utc(d.get("start_at")),
-            "duration_minutes": int(d.get("duration_minutes", 90)),
-            "test_id": str(d["test_id"]) if d.get("test_id") else None,
-        }
-        for d in docs
-    ]
-    try:
-        get_redis().set(cache_key, json.dumps(items), ex=30)
-    except Exception:
-        pass
-    if not testing:
-        cache_set(mem_key, items, ttl_seconds=15.0)
-    return items
+
+    def _compute():
+        try:
+            cached = get_redis().get(cache_key)
+            if cached:
+                return json.loads(cached)
+        except Exception:
+            pass
+        docs = list(db.public_contests.find({}).sort("start_at", -1).limit(50))
+        items = [
+            {
+                "id": str(d["_id"]),
+                "title": d["title"],
+                "description": d.get("description", ""),
+                "status": d.get("status", "scheduled"),
+                "start_at": iso_utc(d.get("start_at")),
+                "duration_minutes": int(d.get("duration_minutes", 90)),
+                "test_id": str(d["test_id"]) if d.get("test_id") else None,
+            }
+            for d in docs
+        ]
+        try:
+            get_redis().set(cache_key, json.dumps(items), ex=30)
+        except Exception:
+            pass
+        return items
+
+    if testing:
+        return _compute()
+    return cache_get_or_compute(mem_key, 15.0, _compute)
 
 
 def create_public_contest(admin_user: dict[str, Any], payload: dict[str, Any]) -> tuple[dict[str, Any], int]:

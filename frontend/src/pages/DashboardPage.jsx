@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { apiRequest, formatDateTime, formatRelativeTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
-import { getSwrData, getSwrGen, makeSwrScope, setSwrData } from "../swrCache.js";
+import { getSwrData, getSwrGen, makeSwrScope, prefetchSwr, setSwrData } from "../swrCache.js";
 import ProgressRing from "../components/ProgressRing.jsx";
 import { SkeletonKpis, SkeletonRows } from "../components/UiHelpers.jsx";
 import heroLaptop from "../assets/hero-laptop.webp";
@@ -220,7 +220,20 @@ function StudentDashboard({ user, sessionMode, onOpenJoinTest }) {
                       </div>
                     </div>
                   </div>
-                  <Link to={`/practice/${p.id}`} className="cz-btn cz-btn-soft cz-btn-sm">
+                  <Link
+                    to={`/practice/${p.id}`}
+                    className="cz-btn cz-btn-soft cz-btn-sm"
+                    onMouseEnter={() => {
+                      import("./PracticeWorkspace.jsx").catch(() => null);
+                      const pPath = `/api/problems/${p.id}`;
+                      prefetchSwr(scope, pPath, () => apiRequest(pPath), { minAgeMs: 10000 });
+                    }}
+                    onFocus={() => {
+                      import("./PracticeWorkspace.jsx").catch(() => null);
+                      const pPath = `/api/problems/${p.id}`;
+                      prefetchSwr(scope, pPath, () => apiRequest(pPath), { minAgeMs: 10000 });
+                    }}
+                  >
                     Solve <ChevronRight size={14} />
                   </Link>
                 </div>

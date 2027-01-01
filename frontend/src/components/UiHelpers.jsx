@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useState } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 import { AlertCircle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -231,7 +231,7 @@ export function SkeletonKpis({ count = 4 }) {
 }
 
 /* ── Render inline `code` spans cleanly without raw markdown backticks ── */
-export function InlineCodeText({ text }) {
+export const InlineCodeText = memo(function InlineCodeText({ text }) {
   if (!text) return null;
   const parts = String(text).split(/(`[^`]+`)/g);
   return (
@@ -247,7 +247,7 @@ export function InlineCodeText({ text }) {
       )}
     </>
   );
-}
+});
 
 /* ── Role & Auth Route Guard ── */
 export function RoleGuard({ roles, requireApprovedFaculty = false, children }) {

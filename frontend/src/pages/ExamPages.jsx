@@ -8,6 +8,28 @@ import { ConfirmModal, InlineCodeText, SkeletonRows, useToast } from "../compone
 
 const MonacoEditor = lazy(() => import("@monaco-editor/react"));
 
+const EXAM_MONACO_OPTIONS = {
+  minimap: { enabled: false },
+  quickSuggestions: false,
+  suggestOnTriggerCharacters: false,
+  snippetSuggestions: "none",
+  wordBasedSuggestions: "off",
+  contextmenu: false,
+  dragAndDrop: false,
+  codeLens: false,
+  links: false,
+  glyphMargin: false,
+  overviewRulerLanes: 0,
+  hideCursorInOverviewRuler: true,
+  stickyScroll: { enabled: false },
+  renderValidationDecorations: "off",
+  foldingStrategy: "indentation",
+  scrollBeyondLastLine: false,
+  fontSize: 14,
+  automaticLayout: true,
+  smoothScrolling: false,
+};
+
 export function StudentTestsPage({ onOpenJoinTest }) {
   const { user, sessionMode, loading: authLoading } = useAuth();
   const scope = makeSwrScope(user, sessionMode);
@@ -660,18 +682,7 @@ export function StrictExamPage() {
                     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyX, () => sendStrictEvent("clipboard_blocked"));
                     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyV, () => sendStrictEvent("clipboard_blocked"));
                   }}
-                  options={{
-                    minimap: { enabled: false },
-                    quickSuggestions: false,
-                    suggestOnTriggerCharacters: false,
-                    snippetSuggestions: "none",
-                    wordBasedSuggestions: "off",
-                    contextmenu: false,
-                    dragAndDrop: false,
-                    fontSize: 14,
-                    automaticLayout: true,
-                    smoothScrolling: true,
-                  }}
+                  options={EXAM_MONACO_OPTIONS}
                 />
               </Suspense>
             )}

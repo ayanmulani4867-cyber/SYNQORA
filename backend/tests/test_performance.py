@@ -138,3 +138,35 @@ def test_public_catalog_cache_and_invalidation(app):
     finally:
         app.config["TESTING"] = orig_testing
 
+
+def test_singleflight_cache_prevents_stampede_and_emits_server_timing(app):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.cache_utils import cache_delete, cache_get_or_compute
+
+    calls = 0
+    lock = threading.Lock()
+
+    def _slow_compute():
+        nonlocal calls
+        time.sleep(0.05)
+        with lock:
+            calls += 1
+        return {"value": 42}
+
+    key = "test_sf:stampede"
+    cache_delete(key)
+    try:
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            results = list(pool.map(lambda _: cache_get_or_compute(key, 5.0, _slow_compute), range(10)))
+        assert calls == 1
+        assert all(r == {"value": 42} for r in results)
+    finally:
+        cache_delete(key)
+
+    resp = app.test_client().get("/api/health")
+    assert resp.status_code == 200
+    assert resp.headers.get("Server-Timing", "").startswith("app;dur=")
+
+

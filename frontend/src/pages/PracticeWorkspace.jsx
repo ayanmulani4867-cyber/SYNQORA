@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { getSwrData, getSwrGen, makeSwrScope, setSwrData } from "../swrCache.js";
 import {
   ConfirmModal,
   formatRunOutcome,
@@ -33,6 +34,23 @@ import {
 } from "../components/UiHelpers.jsx";
 
 const MonacoEditor = lazy(() => import("@monaco-editor/react"));
+
+const PRACTICE_MONACO_OPTIONS = {
+  minimap: { enabled: false },
+  fontSize: 14,
+  automaticLayout: true,
+  scrollBeyondLastLine: false,
+  smoothScrolling: false,
+  codeLens: false,
+  links: false,
+  glyphMargin: false,
+  overviewRulerLanes: 0,
+  hideCursorInOverviewRuler: true,
+  stickyScroll: { enabled: false },
+  renderValidationDecorations: "off",
+  foldingStrategy: "indentation",
+  quickSuggestions: { other: true, comments: false, strings: false },
+};
 
 const LANG_LABELS = {
   python: "Python 3",
@@ -75,10 +93,12 @@ function sleepAbortable(ms, signal) {
 
 export default function PracticeWorkspace() {
   const { id } = useParams();
-  const { user, loading: authLoading, runnerConfigured, readyChecked, refreshReady } = useAuth();
+  const { user, sessionMode, loading: authLoading, runnerConfigured, readyChecked, refreshReady } = useAuth();
+  const swrScope = makeSwrScope(user, sessionMode);
   const toast = useToast();
-  const [problem, setProblem] = useState(null);
-  const [language, setLanguage] = useState("python");
+  const initialProb = getSwrData(swrScope, `/api/problems/${id}`, 60000)?.problem || null;
+  const [problem, setProblem] = useState(initialProb);
+  const [language, setLanguage] = useState(initialProb?.allowed_languages?.[0] || "python");
   // Blank start guarantee: ALWAYS empty string initially (zero source characters).
   const [source, setSource] = useState("");
   const [revision, setRevision] = useState(0);
@@ -100,7 +120,7 @@ export default function PracticeWorkspace() {
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState(-1);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialProb);
 
   const saveTimerRef = useRef(null);
   const draftDirtyRef = useRef(false);
@@ -161,12 +181,28 @@ export default function PracticeWorkspace() {
     setLastJob(null);
     setBusyAction("");
     setStatusNote("");
+    const probPath = `/api/problems/${id}`;
+    const cachedRes = getSwrData(swrScope, probPath, 60000);
+    if (cachedRes?.problem) {
+      setProblem(cachedRes.problem);
+      setLoading(false);
+      if (cachedRes.problem.allowed_languages?.length && !cachedRes.problem.allowed_languages.includes(ctxRef.current.language)) {
+        setLanguage(cachedRes.problem.allowed_languages[0]);
+      }
+      setSelectedSampleIdx(0);
+      setShowEscapedSample(false);
+      setCustomStdin("");
+      customStdinRef.current = "";
+    } else {
+      setLoading(true);
+    }
+    const gen = getSwrGen();
     let active = true;
     async function loadProb() {
-      setLoading(true);
       setError("");
       try {
-        const res = await apiRequest(`/api/problems/${id}`);
+        const res = await apiRequest(probPath);
+        if (gen === getSwrGen()) setSwrData(swrScope, probPath, res);
         if (!active) return;
         const p = res.problem;
         setProblem(p);
@@ -174,16 +210,20 @@ export default function PracticeWorkspace() {
           setLanguage(p.allowed_languages[0]);
         }
         // Keep Sample Input and Custom Input completely separate; never silently copy or modify either.
-        setSelectedSampleIdx(0);
-        setShowEscapedSample(false);
-        setCustomStdin("");
-        customStdinRef.current = "";
-        setCustomInputErr("");
-        const initialMode = p.sample_cases?.length ? "sample" : "custom";
-        inputModeRef.current = initialMode;
-        setInputMode(initialMode);
+        if (!cachedRes?.problem) {
+          setSelectedSampleIdx(0);
+          setShowEscapedSample(false);
+          setCustomStdin("");
+          customStdinRef.current = "";
+        }
+        if (!cachedRes?.problem) {
+          setCustomInputErr("");
+          const initialMode = p.sample_cases?.length ? "sample" : "custom";
+          inputModeRef.current = initialMode;
+          setInputMode(initialMode);
+        }
       } catch (err) {
-        if (active) setError(err.message);
+        if (active && !cachedRes?.problem) setError(err.message);
       } finally {
         if (active) setLoading(false);
       }
@@ -192,7 +232,7 @@ export default function PracticeWorkspace() {
     return () => {
       active = false;
     };
-  }, [id, cancelActivePoll]);
+  }, [id, swrScope, cancelActivePoll]);
 
   // Cancel any pending debounced save immediately on problem/language switch so drafts never cross-contaminate.
   useEffect(() => {
@@ -951,13 +991,7 @@ export default function PracticeWorkspace() {
                   language={MONACO_LANG_MAP[language] || "plaintext"}
                   value={source}
                   onChange={handleCodeChange}
-                  options={{
-                    minimap: { enabled: false },
-                    fontSize: 14,
-                    automaticLayout: true,
-                    scrollBeyondLastLine: false,
-                    smoothScrolling: true,
-                  }}
+                  options={PRACTICE_MONACO_OPTIONS}
                 />
               </Suspense>
             )}

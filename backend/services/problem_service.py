@@ -435,47 +435,42 @@ def get_public_problems_catalog(db=None) -> tuple[list[dict[str, Any]], list[str
     Strictly contains public published metadata — never private drafts or hidden cases.
     """
     import json
-    from backend.cache_utils import cache_get, cache_set
+    from backend.cache_utils import cache_get_or_compute
     from backend.extensions import get_redis, redis_key
 
     testing = bool(current_app.config.get("TESTING"))
     mem_key = f"{_public_cache_prefix()}catalog"
-    if not testing:
-        hit = cache_get(mem_key)
-        if hit is not None:
-            return hit
-
     r_key = redis_key("cache", "public_catalog")
-    if not testing:
-        try:
-            raw = get_redis().get(r_key)
-            if raw:
-                parsed = json.loads(raw)
-                result = (parsed["items"], parsed["topics"])
-                cache_set(mem_key, result, ttl_seconds=15.0)
-                return result
-        except Exception:
-            pass
+    local_db = db if db is not None else get_db()
 
-    if db is None:
-        db = get_db()
-    docs = list(
-        db.problems.find({"visibility": "public", "status": "published"}, PROBLEM_LIST_PROJECTION)
-        .sort("updated_at", -1)
-        .limit(501)
-    )
-    if len(docs) > 500:
-        return None
-    items = [serialize_problem_summary(d, include_owner_meta=False, solved=False) for d in docs]
-    topics = sorted({it["topic"] for it in items if it.get("topic")})
-    result = (items, topics)
-    if not testing:
-        try:
-            get_redis().set(r_key, json.dumps({"items": items, "topics": topics}), ex=45)
-        except Exception:
-            pass
-        cache_set(mem_key, result, ttl_seconds=15.0)
-    return result
+    def _compute():
+        if not testing:
+            try:
+                raw = get_redis().get(r_key)
+                if raw:
+                    parsed = json.loads(raw)
+                    return (parsed["items"], parsed["topics"])
+            except Exception:
+                pass
+        docs = list(
+            local_db.problems.find({"visibility": "public", "status": "published"}, PROBLEM_LIST_PROJECTION)
+            .sort("updated_at", -1)
+            .limit(501)
+        )
+        if len(docs) > 500:
+            return None
+        items = [serialize_problem_summary(d, include_owner_meta=False, solved=False) for d in docs]
+        topics = sorted({it["topic"] for it in items if it.get("topic")})
+        if not testing:
+            try:
+                get_redis().set(r_key, json.dumps({"items": items, "topics": topics}), ex=45)
+            except Exception:
+                pass
+        return (items, topics)
+
+    if testing:
+        return _compute()
+    return cache_get_or_compute(mem_key, 15.0, _compute)
 
 
 PROBLEM_LIST_PROJECTION = {
@@ -523,7 +518,7 @@ def serialize_problem_summary(doc: dict[str, Any], include_owner_meta: bool = Fa
 
 
 def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[str, Any]:
-    from concurrent.futures import ThreadPoolExecutor
+    from backend.cache_utils import SHARED_IO_POOL
 
     db = get_db()
     scope = str(args.get("scope") or "public").strip().lower()
@@ -671,16 +666,12 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
             .limit(limit)
         )
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        f_total = pool.submit(db.problems.count_documents, query)
-        f_docs = pool.submit(_fetch_docs)
-        f_topics = pool.submit(_fetch_topics) if scope != "public" else None
-        total = f_total.result()
-        docs = f_docs.result()
-        topics = f_topics.result() if f_topics is not None else None
-
-    if topics is None:
-        topics = _fetch_topics()
+    f_total = SHARED_IO_POOL.submit(db.problems.count_documents, query)
+    f_docs = SHARED_IO_POOL.submit(_fetch_docs)
+    f_topics = SHARED_IO_POOL.submit(_fetch_topics) if scope != "public" else None
+    total = f_total.result()
+    docs = f_docs.result()
+    topics = f_topics.result() if f_topics is not None else _fetch_topics()
 
     return {
         "items": [
@@ -695,10 +686,35 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
 
 
 def get_problem_detail(actor: dict[str, Any] | None, problem_id: str, include_hidden_for_owner: bool = False) -> tuple[dict[str, Any], int]:
+    from backend.cache_utils import cache_get, cache_set
+
     oid = parse_object_id(problem_id)
     if oid is None:
         return {"error": "Problem not found."}, 404
+
+    testing = bool(current_app.config.get("TESTING"))
     db = get_db()
+    detail_mem_key = f"{_public_cache_prefix()}detail:{problem_id}"
+
+    # Fast path for published public problem details (never caches hidden cases or private drafts).
+    if not include_hidden_for_owner and not testing:
+        cached_pub = cache_get(detail_mem_key)
+        if cached_pub is not None:
+            solved = False
+            if actor:
+                solved = (
+                    db.submissions.count_documents(
+                        {"user_id": actor["_id"], "problem_id": oid, "verdict": "accepted", "scope": "practice"},
+                        limit=1,
+                    )
+                    > 0
+                )
+            payload = {**cached_pub, "solved": solved}
+            if actor and (actor.get("role") == "admin" or cached_pub.get("_owner_id") == str(actor["_id"])):
+                payload["owner_id"] = cached_pub.get("_owner_id", "")
+            payload.pop("_owner_id", None)
+            return {"problem": payload}, 200
+
     doc = db.problems.find_one({"_id": oid})
     if not doc:
         return {"error": "Problem not found."}, 404
@@ -709,6 +725,11 @@ def get_problem_detail(actor: dict[str, Any] | None, problem_id: str, include_hi
     if not is_public_published and not is_owner_or_admin:
         # Return 404 so private or draft problem IDs cannot be probed.
         return {"error": "Problem not found."}, 404
+
+    if is_public_published and not testing:
+        pub_snapshot = serialize_public_problem(doc, include_owner_meta=False, solved=False)
+        pub_snapshot["_owner_id"] = str(doc.get("owner_id", ""))
+        cache_set(detail_mem_key, pub_snapshot, ttl_seconds=15.0)
 
     solved = False
     if actor:

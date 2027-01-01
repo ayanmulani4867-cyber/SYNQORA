@@ -615,6 +615,7 @@
 
 /* ── Welcome Banner ── */
 .cz-hero {
+  contain: layout style;
   background:
     radial-gradient(ellipse at 85% 20%, rgba(255, 255, 255, 0.72) 0%, transparent 55%),
     linear-gradient(125deg, var(--cz-hero-start) 0%, var(--cz-hero-end) 100%);
@@ -687,6 +688,7 @@
 }
 
 .cz-kpi-card {
+  contain: layout style;
   background: var(--cz-surface);
   border: 1px solid rgba(227, 232, 240, 0.92);
   border-radius: var(--cz-radius);
@@ -773,6 +775,7 @@
 }
 
 .cz-practice-row {
+  contain: layout style;
   display: flex;
   align-items: center;
   justify-content: space-between;

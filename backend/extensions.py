@@ -16,6 +16,11 @@ def create_mongo_client(mongo_uri: str, timeout_ms: int = 1500) -> MongoClient:
         serverSelectionTimeoutMS=timeout_ms,
         connectTimeoutMS=timeout_ms,
         socketTimeoutMS=max(timeout_ms, 5000),
+        maxPoolSize=50,
+        minPoolSize=1,
+        maxIdleTimeMS=45000,
+        waitQueueTimeoutMS=5000,
+        retryReads=True,
         tz_aware=True,
     )
 
@@ -27,6 +32,9 @@ def create_redis_client(redis_url: str, timeout_ms: int = 1500) -> redis.Redis:
         decode_responses=True,
         socket_connect_timeout=timeout_s,
         socket_timeout=timeout_s,
+        socket_keepalive=True,
+        health_check_interval=30,
+        max_connections=32,
     )
 
 
@@ -48,6 +56,7 @@ def create_worker_redis_client(
         socket_connect_timeout=connect_s,
         socket_timeout=read_s,
         socket_keepalive=True,
+        health_check_interval=30,
     )
 
 
@@ -68,7 +77,7 @@ def redis_key(*parts: str) -> str:
 
 def check_dependencies(app_extensions: dict[str, Any], timeout_ms: int = 1500) -> dict[str, Any]:
     """Ping MongoDB and Redis concurrently without exposing URIs or credentials."""
-    from concurrent.futures import ThreadPoolExecutor
+    from backend.cache_utils import SHARED_IO_POOL
 
     checks: dict[str, str] = {"mongo": "down", "redis": "down"}
 
@@ -87,11 +96,10 @@ def check_dependencies(app_extensions: dict[str, Any], timeout_ms: int = 1500) -
         except Exception:
             return "down"
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_mongo = pool.submit(_ping_mongo)
-        f_redis = pool.submit(_ping_redis)
-        checks["mongo"] = f_mongo.result()
-        checks["redis"] = f_redis.result()
+    f_mongo = SHARED_IO_POOL.submit(_ping_mongo)
+    f_redis = SHARED_IO_POOL.submit(_ping_redis)
+    checks["mongo"] = f_mongo.result()
+    checks["redis"] = f_redis.result()
 
     all_ok = all(status == "ok" for status in checks.values())
     return {"ready": all_ok, "dependencies": checks}

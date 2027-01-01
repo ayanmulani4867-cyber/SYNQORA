@@ -43,6 +43,9 @@ def run_worker_once(
     *,
     ensure_group: bool = True,
     redis_client=None,
+    run_heartbeat: bool = True,
+    run_reconcile: bool = True,
+    run_sweeps: bool = True,
 ) -> int:
     """Execute one sweep + consumer-group read cycle (also useful for deterministic tests)."""
     count = 0
@@ -60,31 +63,30 @@ def run_worker_once(
         if ensure_group:
             ensure_consumer_group(r, full_stream, group)
 
-        # Update worker heartbeat for admin health view & inline fallback detection
-        db.worker_heartbeats.update_one(
-            {"worker_name": consumer},
-            {
-                "$set": {
-                    "status": "online",
-                    "last_seen_at": utcnow(),
-                    "processed_jobs": processed_counter.get("count", 0),
-                }
-            },
-            upsert=True,
-        )
+        if run_heartbeat:
+            db.worker_heartbeats.update_one(
+                {"worker_name": consumer},
+                {
+                    "$set": {
+                        "status": "online",
+                        "last_seen_at": utcnow(),
+                        "processed_jobs": processed_counter.get("count", 0),
+                    }
+                },
+                upsert=True,
+            )
 
-        # Reconcile MongoDB jobs missed by Redis or with expired leases
-        reconcile_missed_jobs(db, r, ns, sn, limit=25)
+        if run_reconcile:
+            reconcile_missed_jobs(db, r, ns, sn, limit=25)
 
-        # Run scheduled test starts, overdue attempt closures, and heartbeat disconnect sweeps
-        sweep = run_exam_sweeps(db, redis_client=r, namespace=ns, stream_name=sn)
-        if any(sweep.values()):
-            logger.info("Exam sweep stats: %s", sweep)
+        if run_sweeps:
+            sweep = run_exam_sweeps(db, redis_client=r, namespace=ns, stream_name=sn)
+            if any(sweep.values()):
+                logger.info("Exam sweep stats: %s", sweep)
 
-        # Wake up quickly when retry/missed jobs are waiting; conserve Redis commands when idle.
-        effective_block_ms = min(block_ms, 2000) if has_pending_jobs(db) else block_ms
+        # Check retries only during reconcile ticks to skip extra DB queries between back-to-back jobs.
+        effective_block_ms = min(block_ms, 2000) if (run_reconcile and has_pending_jobs(db)) else block_ms
 
-        # Consume messages from Redis Stream (recreate consumer group automatically if Redis was reset)
         try:
             messages = r.xreadgroup(group, consumer, {full_stream: ">"}, count=10, block=effective_block_ms)
         except RedisTimeoutError:
@@ -138,16 +140,39 @@ def main() -> None:
         connect_timeout_ms=connect_ms,
     )
 
+    last_heartbeat = 0.0
+    last_reconcile = 0.0
+    last_sweep = 0.0
+
     try:
         while _RUNNING:
             try:
-                run_worker_once(app, counter, ensure_group=need_group, redis_client=worker_redis)
+                now_mono = time.monotonic()
+                do_hb = (now_mono - last_heartbeat) >= 15.0
+                do_rec = (now_mono - last_reconcile) >= 15.0
+                do_sw = (now_mono - last_sweep) >= 10.0
+                run_worker_once(
+                    app,
+                    counter,
+                    ensure_group=need_group,
+                    redis_client=worker_redis,
+                    run_heartbeat=do_hb,
+                    run_reconcile=do_rec,
+                    run_sweeps=do_sw,
+                )
                 need_group = False
+                done_mono = time.monotonic()
+                if do_hb:
+                    last_heartbeat = done_mono
+                if do_rec:
+                    last_reconcile = done_mono
+                if do_sw:
+                    last_sweep = done_mono
             except RedisTimeoutError:
-                # Idle blocking timeout should not force a sleep/group rebuild loop.
                 continue
             except Exception as exc:
                 need_group = True
+                last_heartbeat = 0.0
                 logger.warning("Worker loop error (%s); retrying in 2s", exc.__class__.__name__)
                 try:
                     worker_redis.close()

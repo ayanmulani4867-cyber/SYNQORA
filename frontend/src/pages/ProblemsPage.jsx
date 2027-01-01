@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle2, ChevronRight, Clock, Code2, HardDrive, X } from "lucide-react";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
-import { getSwrData, getSwrGen, makeSwrScope, setSwrData } from "../swrCache.js";
+import { getSwrData, getSwrGen, makeSwrScope, prefetchSwr, setSwrData } from "../swrCache.js";
 import { SkeletonRows } from "../components/UiHelpers.jsx";
 
 export default function ProblemsPage() {
@@ -182,7 +182,20 @@ export default function ProblemsPage() {
                     </div>
                   </div>
                 </div>
-                <Link to={`/practice/${p.id}`} className="cz-btn cz-btn-soft cz-btn-sm">
+                <Link
+                  to={`/practice/${p.id}`}
+                  className="cz-btn cz-btn-soft cz-btn-sm"
+                  onMouseEnter={() => {
+                    import("./PracticeWorkspace.jsx").catch(() => null);
+                    const pPath = `/api/problems/${p.id}`;
+                    prefetchSwr(scope, pPath, () => apiRequest(pPath), { minAgeMs: 10000 });
+                  }}
+                  onFocus={() => {
+                    import("./PracticeWorkspace.jsx").catch(() => null);
+                    const pPath = `/api/problems/${p.id}`;
+                    prefetchSwr(scope, pPath, () => apiRequest(pPath), { minAgeMs: 10000 });
+                  }}
+                >
                   Solve <ChevronRight size={14} />
                 </Link>
               </div>

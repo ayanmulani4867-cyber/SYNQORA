@@ -70,18 +70,26 @@ def _get_runner() -> RunnerAdapter | OnlineCompilerAdapter:
 
 
 def is_worker_online(db, stale_seconds: int = 45) -> bool:
-    """Return True if at least one background worker heartbeated recently."""
-    try:
-        cutoff = utcnow() - timedelta(seconds=max(10, int(stale_seconds)))
-        return (
-            db.worker_heartbeats.count_documents(
-                {"status": "online", "last_seen_at": {"$gte": cutoff}},
-                limit=1,
+    """Return True if at least one background worker heartbeated recently (5s TTL outside TESTING)."""
+    def _query() -> bool:
+        try:
+            cutoff = utcnow() - timedelta(seconds=max(10, int(stale_seconds)))
+            return (
+                db.worker_heartbeats.count_documents(
+                    {"status": "online", "last_seen_at": {"$gte": cutoff}},
+                    limit=1,
+                )
+                > 0
             )
-            > 0
-        )
-    except Exception:
-        return False
+        except Exception:
+            return False
+
+    if has_app_context() and not current_app.config.get("TESTING"):
+        from backend.cache_utils import cache_get_or_compute
+        ns = current_app.config.get("REDIS_NAMESPACE", "synqora")
+        db_name = current_app.config.get("MONGO_DB", "synqora")
+        return bool(cache_get_or_compute(f"worker_online:{ns}:{db_name}", 5.0, _query))
+    return _query()
 
 
 def _maybe_dispatch_inline_fallback(db, job_key: str, enqueued_to_redis: bool) -> bool:
@@ -582,17 +590,42 @@ def list_user_submissions(
         .limit(min(100, max(1, limit)))
     )
     prob_ids = list({d["problem_id"] for d in docs if d.get("problem_id")})
-    title_map = (
-        {p["_id"]: p["title"] for p in db.problems.find({"_id": {"$in": prob_ids}}, {"title": 1})}
-        if prob_ids
-        else {}
-    )
+    title_map: dict[Any, str] = {}
+    if prob_ids:
+        missing_ids = []
+        if has_app_context() and not current_app.config.get("TESTING"):
+            from backend.services.problem_service import get_public_problems_catalog
+            cat = get_public_problems_catalog(db)
+            if cat is not None:
+                cat_titles = {it["id"]: it["title"] for it in cat[0]}
+                for pid in prob_ids:
+                    t = cat_titles.get(str(pid))
+                    if t:
+                        title_map[pid] = t
+                    else:
+                        missing_ids.append(pid)
+            else:
+                missing_ids = prob_ids
+        else:
+            missing_ids = prob_ids
+        if missing_ids:
+            for p in db.problems.find({"_id": {"$in": missing_ids}}, {"title": 1}):
+                title_map[p["_id"]] = p["title"]
     items = []
     for d in docs:
         entry = serialize_submission(d, include_source=False)
         entry["problem_title"] = title_map.get(d.get("problem_id"), "Problem")
         items.append(entry)
     return items
+
+
+def _invalidate_student_dashboard_cache(user_id: Any) -> None:
+    if not user_id:
+        return
+    try:
+        get_redis().delete(redis_key("cache", "dash_student", str(user_id)))
+    except Exception:
+        pass
 
 
 def _invalidate_leaderboard_cache() -> None:
@@ -841,8 +874,10 @@ def process_grading_job(
                     }
                 },
             )
-            if sub_doc.get("scope", "practice") == "practice" and graded["verdict"] == "accepted":
-                _invalidate_leaderboard_cache()
+            if sub_doc.get("scope", "practice") == "practice":
+                _invalidate_student_dashboard_cache(sub_doc.get("user_id"))
+                if graded["verdict"] == "accepted":
+                    _invalidate_leaderboard_cache()
             mark_job_done(db, job_key)
             return "done"
 
