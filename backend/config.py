@@ -106,11 +106,23 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "SMTP_USE_TLS": _as_bool(os.environ.get("SMTP_USE_TLS"), default=(not smtp_use_ssl)),
         "SMTP_USE_SSL": smtp_use_ssl,
         "SMTP_FROM": os.environ.get("SMTP_FROM", "").strip(),
+        "BREVO_API_KEY": os.environ.get("BREVO_API_KEY", "").strip(),
+        "BREVO_SENDER_NAME": os.environ.get("BREVO_SENDER_NAME", "SYNQORA").strip(),
+        "BREVO_API_URL": os.environ.get("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email").strip(),
+        "RUNNER_PROVIDER": os.environ.get("RUNNER_PROVIDER", "auto").strip().lower(),
+        "ONLINECOMPILER_API_KEY": os.environ.get("ONLINECOMPILER_API_KEY", "").strip(),
+        "ONLINECOMPILER_URL": os.environ.get(
+            "ONLINECOMPILER_URL", "https://api.onlinecompiler.io/api/run-code-sync/"
+        ).strip(),
+        "ONLINECOMPILER_PYTHON": os.environ.get("ONLINECOMPILER_PYTHON", "python-3.14").strip(),
+        "ONLINECOMPILER_C": os.environ.get("ONLINECOMPILER_C", "gcc-15").strip(),
+        "ONLINECOMPILER_CPP": os.environ.get("ONLINECOMPILER_CPP", "g++-15").strip(),
+        "ONLINECOMPILER_JAVA": os.environ.get("ONLINECOMPILER_JAVA", "openjdk-25").strip(),
         "RUNNER_URL": os.environ.get("RUNNER_URL", "").strip().rstrip("/"),
         "RUNNER_TOKEN": os.environ.get("RUNNER_TOKEN", "").strip(),
         "RUNNER_AUTH_HEADER": os.environ.get("RUNNER_AUTH_HEADER", "X-Auth-Token").strip(),
         "RUNNER_RAPIDAPI_HOST": os.environ.get("RUNNER_RAPIDAPI_HOST", "").strip(),
-        "RUNNER_TIMEOUT_SECONDS": max(1.0, _as_float(os.environ.get("RUNNER_TIMEOUT_SECONDS"), 10.0)),
+        "RUNNER_TIMEOUT_SECONDS": max(1.0, _as_float(os.environ.get("RUNNER_TIMEOUT_SECONDS"), 15.0)),
         "RUNNER_MAX_POLL_ATTEMPTS": max(1, _as_int(os.environ.get("RUNNER_MAX_POLL_ATTEMPTS"), 20)),
         "RUNNER_POLL_INTERVAL_SECONDS": max(
             0.05, _as_float(os.environ.get("RUNNER_POLL_INTERVAL_SECONDS"), 0.5)

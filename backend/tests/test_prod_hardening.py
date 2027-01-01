@@ -54,20 +54,24 @@ def test_mail_service_supports_ssl_port_465_and_requires_sender(app, monkeypatch
     monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSmtpSsl)
     monkeypatch.setitem(app.extensions, "mail_transport", None)
 
+    for k, v in {
+        "BREVO_API_KEY": "",
+        "SMTP_HOST": "smtp.example.org",
+        "SMTP_PORT": 465,
+        "SMTP_USE_SSL": True,
+        "SMTP_USE_TLS": False,
+        "SMTP_USERNAME": "",
+        "SMTP_PASSWORD": "",
+        "SMTP_FROM": "",
+    }.items():
+        monkeypatch.setitem(app.config, k, v)
+
     with app.app_context():
-        app.config.update(
-            SMTP_HOST="smtp.example.org",
-            SMTP_PORT=465,
-            SMTP_USE_SSL=True,
-            SMTP_USE_TLS=False,
-            SMTP_USERNAME="",
-            SMTP_PASSWORD="",
-            SMTP_FROM="",
-        )
         with pytest.raises(MailDeliveryError):
             send_email("student@example.org", "OTP", "Test")
 
-        app.config.update(SMTP_USERNAME="noreply@example.org", SMTP_PASSWORD="secret")
+        monkeypatch.setitem(app.config, "SMTP_USERNAME", "noreply@example.org")
+        monkeypatch.setitem(app.config, "SMTP_PASSWORD", "secret")
         send_email("student@example.org", "OTP", "Test")
 
     assert ("ssl_init", "smtp.example.org", 465, 10) in calls

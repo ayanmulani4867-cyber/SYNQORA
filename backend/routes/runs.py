@@ -20,7 +20,7 @@ def languages_route():
                 {
                     "configured": False,
                     "languages": {},
-                    "message": "Isolated runner API is not configured (RUNNER_URL missing).",
+                    "message": "Isolated runner API is not configured (set ONLINECOMPILER_API_KEY or RUNNER_URL).",
                 }
             ),
             200,

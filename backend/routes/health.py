@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify
 
 from backend.extensions import check_dependencies
+from backend.services.runner_adapter import build_runner_from_config, resolve_runner_provider
 
 health_bp = Blueprint("health", __name__)
 
@@ -31,11 +32,15 @@ def readiness():
     """Check MongoDB and Redis connectivity with short timeouts; expose no secrets."""
     timeout_ms = int(current_app.config.get("HEALTHCHECK_TIMEOUT_MS", 1500))
     result = check_dependencies(current_app.extensions, timeout_ms=timeout_ms)
-    runner_configured = bool(current_app.config.get("RUNNER_URL"))
+    runner = build_runner_from_config(current_app.config)
     payload = {
         "status": "ready" if result["ready"] else "not_ready",
         "dependencies": result["dependencies"],
-        "runner_configured": runner_configured,
+        "runner_configured": runner.is_configured,
+        "runner_provider": resolve_runner_provider(current_app.config) if runner.is_configured else None,
+        "email_configured": bool(
+            current_app.config.get("BREVO_API_KEY") or current_app.config.get("SMTP_HOST")
+        ),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
     return jsonify(payload), (200 if result["ready"] else 503)

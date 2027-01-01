@@ -79,7 +79,7 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
     if not runner.is_configured:
         return (
             {
-                "error": "Code execution runner is unavailable. Configure RUNNER_URL in backend .env to enable runs.",
+                "error": "Code execution runner is unavailable. Configure ONLINECOMPILER_API_KEY or RUNNER_URL to enable runs.",
                 "code": "runner_unavailable",
             },
             503,
@@ -176,7 +176,7 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
     if not runner.is_configured:
         return (
             {
-                "error": "Code execution runner is unavailable. Configure RUNNER_URL in backend .env to enable grading.",
+                "error": "Code execution runner is unavailable. Configure ONLINECOMPILER_API_KEY or RUNNER_URL to enable grading.",
                 "code": "runner_unavailable",
             },
             503,

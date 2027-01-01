@@ -81,14 +81,16 @@ Oracle Cloud Always Free requires a credit/debit card (international online veri
 
 ---
 
-## OTP Email (SMTP — Port 587 STARTTLS or Port 465 SSL/TLS)
-[`mail_service.py`](../backend/services/mail_service.py) supports both `STARTTLS` (port `587`: Gmail, Brevo, Resend, AWS SES) and implicit `SMTP_SSL` (port `465`: Zoho, Hostinger, Gmail SSL):
-- **Gmail example**: turn on Google 2-Step Verification → create a 16-character **App Password**, then set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USE_TLS=true`, `SMTP_USE_SSL=false`, `SMTP_USERNAME=<your-gmail>`, `SMTP_PASSWORD=<16-char-app-password>`, `SMTP_FROM=<your-gmail>`.
-- **Higher-volume production**: use **Brevo**, **Resend**, **Zoho Mail**, or **AWS SES** SMTP credentials. Without `SMTP_HOST`, registration returns HTTP `503`.
+## OTP Email (Brevo HTTP API or SMTP)
+[`mail_service.py`](../backend/services/mail_service.py) supports **Brevo HTTP API** (preferred when `BREVO_API_KEY` is set) and **SMTP** (`STARTTLS` port `587` or implicit `SMTP_SSL` port `465`):
+- **Brevo HTTP API** (`xkeysib-...` key): set `BREVO_API_KEY`, `BREVO_SENDER_NAME=SYNQORA`, and `SMTP_FROM=<verified-brevo-sender>`. Uses HTTPS port `443` (never blocked on cloud hosts). **Important:** in Brevo → **Security → Authorized IPs**, allow your server IP or disable IP restriction if your host uses dynamic outbound IPs.
+- **Brevo SMTP** (`xsmtpsib-...` SMTP key — *not* `xkeysib-`), **Gmail App Password**, **Resend**, **Zoho**, or **AWS SES**: leave `BREVO_API_KEY` blank and set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS`, `SMTP_USE_SSL`.
 
-## Isolated Code Execution Runner (Judge0 CE)
+## Isolated Code Execution Runner (OnlineCompiler.io or Judge0 CE)
+- **OnlineCompiler.io (recommended managed API)**: set `RUNNER_PROVIDER=onlinecompiler` (or `auto`), `ONLINECOMPILER_API_KEY=<key>`, and `ONLINECOMPILER_URL=https://api.onlinecompiler.io/api/run-code-sync/` (defaults: `python-3.14`, `gcc-15`, `g++-15`, `openjdk-25`). Java automatically uses a `512` MB limit so OpenJDK 25 does not OOM.
 - **Self-hosted Judge0 CE**: set `RUNNER_URL`, `RUNNER_TOKEN`, and `RUNNER_AUTH_HEADER=X-Auth-Token`.
-- **RapidAPI Judge0 CE**: set `RUNNER_URL=https://judge0-ce.p.rapidapi.com`, `RUNNER_TOKEN=<your-rapidapi-key>`, and `RUNNER_RAPIDAPI_HOST=judge0-ce.p.rapidapi.com` (`X-RapidAPI-Key` is selected automatically).
+- **RapidAPI Judge0 CE**: set `RUNNER_URL=https://judge0-ce.p.rapidapi.com`, `RUNNER_TOKEN=<your-rapidapi-key>`, and `RUNNER_RAPIDAPI_HOST=judge0-ce.p.rapidapi.com`.
+- **Upstash Redis (TLS)**: always use `rediss://` (double `s`) in `REDIS_URL`, not plain `redis://`, and set `WORKER_BLOCK_MS=15000` (or `30000`) to stay inside the 500K commands/month free tier.
 - **Production fail-fast guards**: `APP_ENV=production` refuses to boot with weak/placeholder `SECRET_KEY` (<32 chars) or `ALLOW_LOCAL_SEED=true`. The `seed-local` CLI refuses production.
 
 ## Backup, Restore & Data Retention
