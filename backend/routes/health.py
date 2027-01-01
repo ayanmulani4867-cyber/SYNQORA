@@ -31,8 +31,26 @@ def liveness():
 @health_bp.get("/ready")
 def readiness():
     """Check MongoDB and Redis connectivity with short timeouts; expose no secrets."""
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.cache_utils import cache_get, cache_set
+
+    testing = bool(current_app.config.get("TESTING"))
+    cache_key = f"ready:{id(current_app._get_current_object())}"
+    if not testing:
+        cached = cache_get(cache_key)
+        if cached is not None:
+            payload, status_code = cached
+            return jsonify(payload), status_code
+
     timeout_ms = int(current_app.config.get("HEALTHCHECK_TIMEOUT_MS", 1500))
-    result = check_dependencies(current_app.extensions, timeout_ms=timeout_ms)
+    stale_s = int(current_app.config.get("WORKER_HEARTBEAT_STALE_SECONDS", 45))
+    db = current_app.extensions["mongo_db"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_deps = pool.submit(check_dependencies, current_app.extensions, timeout_ms)
+        f_worker = pool.submit(is_worker_online, db, stale_s)
+        result = f_deps.result()
+        worker_online = f_worker.result() if result["dependencies"].get("mongo") == "ok" else False
+
     custom_runner = current_app.extensions.get("runner_adapter")
     runner = custom_runner or build_runner_from_config(current_app.config)
     try:
@@ -41,10 +59,7 @@ def readiness():
     finally:
         if custom_runner is None and hasattr(runner, "close"):
             runner.close()
-    worker_online = False
-    if result["dependencies"].get("mongo") == "ok":
-        stale_s = int(current_app.config.get("WORKER_HEARTBEAT_STALE_SECONDS", 45))
-        worker_online = is_worker_online(current_app.extensions["mongo_db"], stale_seconds=stale_s)
+
     payload = {
         "status": "ready" if result["ready"] else "not_ready",
         "dependencies": result["dependencies"],
@@ -56,4 +71,7 @@ def readiness():
         ),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
-    return jsonify(payload), (200 if result["ready"] else 503)
+    status_code = 200 if result["ready"] else 503
+    if not testing:
+        cache_set(cache_key, (payload, status_code), ttl_seconds=(10.0 if result["ready"] else 2.0))
+    return jsonify(payload), status_code

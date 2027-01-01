@@ -18,8 +18,7 @@
   top: 0;
   height: 100vh;
   z-index: 40;
-  transition: transform 0.28s var(--cz-ease-out), box-shadow 0.28s var(--cz-ease-out);
-  will-change: transform;
+  transition: transform 0.16s var(--cz-ease-out), box-shadow 0.16s var(--cz-ease-out);
 }
 
 .cz-brand {
@@ -177,14 +176,12 @@
 .cz-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(11, 18, 32, 0.36);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: rgba(11, 18, 32, 0.42);
   z-index: 35;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity var(--cz-dur-med) var(--cz-ease-out), visibility var(--cz-dur-med) var(--cz-ease-out);
+  transition: opacity 0.14s ease, visibility 0.14s ease;
 }
 
 /* ── Main Column & Topbar ── */
@@ -197,10 +194,8 @@
 
 .cz-topbar {
   height: var(--cz-topbar-h);
-  background: var(--cz-surface-glass);
-  backdrop-filter: blur(12px) saturate(140%);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  border-bottom: 1px solid rgba(227, 232, 240, 0.8);
+  background: rgba(255, 255, 255, 0.96);
+  border-bottom: 1px solid var(--cz-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -209,15 +204,13 @@
   position: sticky;
   top: 0;
   z-index: 30;
-  transition: box-shadow var(--cz-dur-med) var(--cz-ease-out),
-    background-color var(--cz-dur-med) var(--cz-ease-out),
-    border-color var(--cz-dur-med) var(--cz-ease-out);
+  transition: box-shadow var(--cz-dur-fast) ease, background-color var(--cz-dur-fast) ease;
 }
 
 .cz-topbar.scrolled {
-  background: rgba(255, 255, 255, 0.92);
+  background: #ffffff;
   border-bottom-color: var(--cz-border);
-  box-shadow: 0 4px 16px -6px rgba(11, 18, 32, 0.08);
+  box-shadow: 0 3px 12px -4px rgba(11, 18, 32, 0.08);
 }
 
 .cz-topbar-left {
@@ -1126,9 +1119,7 @@
 
 .cz-ws-header {
   height: 58px;
-  background: var(--cz-surface-glass);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: var(--cz-surface);
   border-bottom: 1px solid var(--cz-border);
   display: flex;
   align-items: center;

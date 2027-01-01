@@ -42,11 +42,11 @@ html {
   background: #94a3b8;
 }
 
-/* Entrance animations (GPU-composited transform + opacity only) */
+/* Entrance animations (instant-feel GPU transform + opacity only) */
 @keyframes czFadeUp {
   from {
-    opacity: 0;
-    transform: translate3d(0, 10px, 0);
+    opacity: 0.92;
+    transform: translate3d(0, 3px, 0);
   }
   to {
     opacity: 1;
@@ -57,7 +57,7 @@ html {
 @keyframes czScaleIn {
   from {
     opacity: 0;
-    transform: scale(0.96) translate3d(0, 6px, 0);
+    transform: scale(0.98) translate3d(0, 3px, 0);
   }
   to {
     opacity: 1;
@@ -68,7 +68,7 @@ html {
 @keyframes czPopoverIn {
   from {
     opacity: 0;
-    transform: scale(0.95) translate3d(0, -4px, 0);
+    transform: scale(0.97) translate3d(0, -2px, 0);
   }
   to {
     opacity: 1;
@@ -86,41 +86,25 @@ html {
 }
 
 .cz-page-enter {
-  animation: czFadeUp 0.28s var(--cz-ease-out) both;
+  animation: czFadeUp 0.11s var(--cz-ease-out) both;
 }
 
 .cz-modal-anim {
-  animation: czScaleIn 0.22s var(--cz-ease-out) both;
+  animation: czScaleIn 0.12s var(--cz-ease-out) both;
 }
 
 .cz-popover.cz-modal-anim {
-  animation: czPopoverIn 0.18s var(--cz-ease-out) both;
+  animation: czPopoverIn 0.1s var(--cz-ease-out) both;
 }
 
 .cz-modal-overlay {
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  animation: czFadeInOverlay 0.18s var(--cz-ease-out) both;
+  animation: czFadeInOverlay 0.1s ease-out both;
 }
 
 @keyframes czFadeInOverlay {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-
-/* Subtle choreographed stagger for KPI tiles and list rows */
-.cz-kpi-grid > *,
-.cz-practice-list > * {
-  animation: czFadeUp 0.3s var(--cz-ease-out) both;
-}
-.cz-kpi-grid > *:nth-child(2),
-.cz-practice-list > *:nth-child(2) { animation-delay: 35ms; }
-.cz-kpi-grid > *:nth-child(3),
-.cz-practice-list > *:nth-child(3) { animation-delay: 70ms; }
-.cz-kpi-grid > *:nth-child(4),
-.cz-practice-list > *:nth-child(4) { animation-delay: 105ms; }
-.cz-practice-list > *:nth-child(5) { animation-delay: 140ms; }
-.cz-practice-list > *:nth-child(6) { animation-delay: 170ms; }
 
 /* Tactile button & card micro-interactions */
 .cz-btn:active:not(:disabled) {

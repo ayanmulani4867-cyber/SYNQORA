@@ -184,8 +184,10 @@ def create_session(user_doc: dict[str, Any], transport: str = "cookie") -> dict[
 
     try:
         r = get_redis()
-        r.hset(
-            redis_key("sess", token_hash),
+        sess_key = redis_key("sess", token_hash)
+        pipe = r.pipeline()
+        pipe.hset(
+            sess_key,
             mapping={
                 "user_id": str(user_doc["_id"]),
                 "csrf_token": csrf_token,
@@ -193,7 +195,8 @@ def create_session(user_doc: dict[str, Any], transport: str = "cookie") -> dict[
                 "expires_at": expires_at.isoformat(),
             },
         )
-        r.expire(redis_key("sess", token_hash), ttl)
+        pipe.expire(sess_key, ttl)
+        pipe.execute()
     except Exception:
         pass
 
@@ -336,6 +339,75 @@ def _load_user_meta_cached(db, user_id: ObjectId) -> dict[str, Any] | None:
     return user_doc
 
 
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _load_session_fast(db, token_hash: str, now: datetime) -> dict[str, Any] | None:
+    """Resolve active session via Redis first outside TESTING mode, falling back to MongoDB on miss."""
+    use_redis_first = not bool(current_app.config.get("TESTING"))
+    sess_key = redis_key("sess", token_hash) if use_redis_first else ""
+
+    if use_redis_first:
+        try:
+            cached = get_redis().hgetall(sess_key)
+            if cached and cached.get("user_id") and cached.get("csrf_token"):
+                uid = parse_object_id(cached["user_id"])
+                exp = _parse_iso_utc(cached.get("expires_at"))
+                if uid is not None and exp is not None:
+                    return {
+                        "token_hash": token_hash,
+                        "user_id": uid,
+                        "csrf_token": cached["csrf_token"],
+                        "transport": cached.get("transport") or "cookie",
+                        "expires_at": exp,
+                        "revoked": False,
+                    }
+        except Exception:
+            pass
+
+    session_doc = db.sessions.find_one(
+        {"token_hash": token_hash, "revoked": {"$ne": True}},
+        {"token_hash": 1, "user_id": 1, "csrf_token": 1, "transport": 1, "expires_at": 1, "revoked": 1},
+    )
+    if not session_doc:
+        return None
+
+    expires_at = session_doc.get("expires_at")
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+        session_doc["expires_at"] = expires_at
+
+    if use_redis_first and expires_at is not None and expires_at > now:
+        remaining = int((expires_at - now).total_seconds())
+        if remaining > 0:
+            try:
+                r = get_redis()
+                pipe = r.pipeline()
+                pipe.hset(
+                    sess_key,
+                    mapping={
+                        "user_id": str(session_doc["user_id"]),
+                        "csrf_token": session_doc["csrf_token"],
+                        "transport": session_doc.get("transport") or "cookie",
+                        "expires_at": expires_at.isoformat(),
+                    },
+                )
+                pipe.expire(sess_key, min(remaining, int(current_app.config.get("SESSION_TTL_SECONDS", 28800))))
+                pipe.execute()
+            except Exception:
+                pass
+    return session_doc
+
+
 def load_authenticated_context() -> None:
     """Resolve current user & session strictly from either isolated tab header OR HttpOnly cookie.
 
@@ -361,9 +433,7 @@ def load_authenticated_context() -> None:
     token_hash = sha256_hex(raw_token)
     db = get_db()
     now = utcnow()
-    session_doc = db.sessions.find_one(
-        {"token_hash": token_hash, "revoked": {"$ne": True}}
-    )
+    session_doc = _load_session_fast(db, token_hash, now)
     if not session_doc:
         return
 

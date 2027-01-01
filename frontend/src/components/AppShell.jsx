@@ -23,7 +23,90 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { makeSwrScope, prefetchSwr } from "../swrCache.js";
+
+const _ROUTE_PREFETCH = {
+  "/problems": {
+    chunk: null,
+    api: () => "/api/problems?scope=public&page=1&limit=12",
+  },
+  "/": {
+    chunk: null,
+    api: (user) => {
+      if (!user) return "/api/problems?limit=5";
+      if (user.role === "admin") return "/api/admin/overview";
+      if (user.role === "faculty") return "/api/dashboard/faculty";
+      return "/api/dashboard/student";
+    },
+  },
+  "/tests": {
+    chunk: () => import("../pages/ExamPages.jsx"),
+    api: (user) => (user ? "/api/tests?scope=mine" : null),
+  },
+  "/contests": {
+    chunk: () => import("../pages/CommunityAndAdminPages.jsx"),
+    api: () => "/api/contests",
+  },
+  "/leaderboard": {
+    chunk: () => import("../pages/CommunityAndAdminPages.jsx"),
+    api: () => "/api/leaderboard",
+  },
+  "/submissions": {
+    chunk: () => import("../pages/CommunityAndAdminPages.jsx"),
+    api: (user) => (user ? "/api/submissions" : null),
+  },
+  "/analytics": {
+    chunk: () => import("../pages/CommunityAndAdminPages.jsx"),
+    api: (user) => (user ? "/api/dashboard/student" : null),
+  },
+  "/bank": {
+    chunk: () => import("../pages/ProblemBankPage.jsx"),
+    api: null,
+  },
+  "/faculty/tests": {
+    chunk: () => import("../pages/FacultyPages.jsx"),
+    api: null,
+  },
+  "/faculty/tests/new": {
+    chunk: () => import("../pages/FacultyPages.jsx"),
+    api: null,
+  },
+  "/faculty/batches": {
+    chunk: () => import("../pages/FacultyPages.jsx"),
+    api: null,
+  },
+  "/admin/approvals": {
+    chunk: () => import("../pages/CommunityAndAdminPages.jsx"),
+    api: null,
+  },
+  "/admin/users": {
+    chunk: () => import("../pages/CommunityAndAdminPages.jsx"),
+    api: null,
+  },
+  "/admin/audit": {
+    chunk: () => import("../pages/CommunityAndAdminPages.jsx"),
+    api: null,
+  },
+  "/admin/health": {
+    chunk: () => import("../pages/CommunityAndAdminPages.jsx"),
+    api: null,
+  },
+};
+
+function prefetchRoute(to, user, sessionMode) {
+  const entry = _ROUTE_PREFETCH[to];
+  if (!entry) return;
+  if (entry.chunk) {
+    entry.chunk().catch(() => null);
+  }
+  const apiPath = entry.api ? entry.api(user) : null;
+  if (apiPath) {
+    const scope = makeSwrScope(user, sessionMode);
+    prefetchSwr(scope, apiPath, () => apiRequest(apiPath), { minAgeMs: 8000 });
+  }
+}
 
 function getNavItems(user) {
   if (user?.role === "admin") {
@@ -209,6 +292,8 @@ export default function AppShell({ children, onOpenJoinTest }) {
                 to={item.to}
                 end={item.end}
                 className={({ isActive }) => `cz-nav-link ${isActive ? "active" : ""}`}
+                onMouseEnter={() => prefetchRoute(item.to, user, sessionMode)}
+                onFocus={() => prefetchRoute(item.to, user, sessionMode)}
                 onClick={() => setDrawerOpen(false)}
               >
                 <Icon size={18} aria-hidden="true" />

@@ -3,36 +3,48 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Clock, ShieldAlert } from "lucide-react";
 import { apiRequest, formatDateTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { getSwrData, getSwrGen, invalidateSwrPath, makeSwrScope, setSwrData } from "../swrCache.js";
 import { ConfirmModal, InlineCodeText, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
 
 const MonacoEditor = lazy(() => import("@monaco-editor/react"));
 
 export function StudentTestsPage({ onOpenJoinTest }) {
-  const { user, loading: authLoading } = useAuth();
+  const { user, sessionMode, loading: authLoading } = useAuth();
+  const scope = makeSwrScope(user, sessionMode);
+  const path = "/api/tests?scope=mine";
   const toast = useToast();
-  const [tests, setTests] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initialCached = user ? getSwrData(scope, path, 60000) : null;
+  const [tests, setTests] = useState(initialCached?.items || []);
+  const [loading, setLoading] = useState(!initialCached);
   const [batchCode, setBatchCode] = useState("");
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ silent = false } = {}) => {
     if (!user) {
       setTests([]);
       setError("");
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const cached = getSwrData(scope, path, 60000);
+    if (cached && !silent) {
+      setTests(cached.items || []);
+      setLoading(false);
+    } else if (!cached) {
+      setLoading(true);
+    }
     setError("");
+    const gen = getSwrGen();
     try {
-      const res = await apiRequest("/api/tests?scope=mine");
+      const res = await apiRequest(path);
+      if (gen === getSwrGen()) setSwrData(scope, path, res);
       setTests(res.items || []);
     } catch (e) {
-      setError(e.message);
+      if (!cached) setError(e.message);
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, scope]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -46,7 +58,8 @@ export function StudentTestsPage({ onOpenJoinTest }) {
       const res = await apiRequest("/api/batches/join", { method: "POST", body: { code: batchCode.trim() } });
       toast.success(`Enrolled in batch: ${res.batch.name}`);
       setBatchCode("");
-      await load();
+      invalidateSwrPath(scope, path);
+      await load({ silent: true });
     } catch (err) {
       setError(err.message);
     }

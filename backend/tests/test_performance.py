@@ -74,3 +74,67 @@ def test_hot_queries_use_compound_indexes_without_in_memory_sort(app):
     assert "IXSCAN" in json.dumps(p_exp["queryPlanner"]["winningPlan"])
     assert "SORT" not in json.dumps(s_exp["queryPlanner"]["winningPlan"])
     assert "IXSCAN" in json.dumps(s_exp["queryPlanner"]["winningPlan"])
+
+
+def test_redis_first_session_lookup_and_revocation(app):
+    from backend.security import _load_session_fast, create_session, revoke_session_by_hash, utcnow
+
+    u = make_user(app, "fast@example.com", "fast_u", role="student")
+    orig_testing = app.config["TESTING"]
+    try:
+        with app.test_request_context("/api/auth/me"):
+            sess = create_session(u, transport="cookie")
+            token_hash = sess["token_hash"]
+            db = app.extensions["mongo_db"]
+            app.config["TESTING"] = False
+
+            # Hit must come straight from Redis even if Mongo find_one is not needed.
+            class _NoMongo:
+                class sessions:
+                    @staticmethod
+                    def find_one(*_a, **_kw):
+                        raise AssertionError("MongoDB should not be queried on Redis session hit")
+
+            resolved = _load_session_fast(_NoMongo(), token_hash, utcnow())
+            assert resolved is not None
+            assert resolved["user_id"] == u["_id"]
+            assert resolved["transport"] == "cookie"
+            assert resolved["csrf_token"] == sess["csrf_token"]
+
+            # Revoke deletes Redis key immediately -> subsequent lookup checks Mongo and rejects.
+            revoke_session_by_hash(token_hash)
+            assert _load_session_fast(db, token_hash, utcnow()) is None
+    finally:
+        app.config["TESTING"] = orig_testing
+
+
+def test_public_catalog_cache_and_invalidation(app):
+    from backend.services.problem_service import get_public_problems_catalog, _invalidate_public_topics_cache
+
+    orig_testing = app.config["TESTING"]
+    try:
+        with app.app_context():
+            seed_sum_of_two_integers()
+            app.config["TESTING"] = False
+            _invalidate_public_topics_cache()
+            items1, topics1 = get_public_problems_catalog()
+            assert len(items1) == 1
+            assert "Basics" in topics1
+
+            # Subsequent call serves from in-process TTL cache without hitting Mongo.
+            class _NoDb:
+                class problems:
+                    @staticmethod
+                    def find(*_a, **_kw):
+                        raise AssertionError("MongoDB should not be queried on public catalog cache hit")
+
+            items2, topics2 = get_public_problems_catalog(db=_NoDb())
+            assert items2 == items1 and topics2 == topics1
+
+            # Invalidation clears both in-process and Redis keys.
+            _invalidate_public_topics_cache()
+            items3, _ = get_public_problems_catalog()
+            assert len(items3) == 1
+    finally:
+        app.config["TESTING"] = orig_testing
+

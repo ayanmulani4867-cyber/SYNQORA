@@ -67,22 +67,31 @@ def redis_key(*parts: str) -> str:
 
 
 def check_dependencies(app_extensions: dict[str, Any], timeout_ms: int = 1500) -> dict[str, Any]:
-    """Ping MongoDB and Redis without exposing URIs or credentials."""
+    """Ping MongoDB and Redis concurrently without exposing URIs or credentials."""
+    from concurrent.futures import ThreadPoolExecutor
+
     checks: dict[str, str] = {"mongo": "down", "redis": "down"}
 
-    try:
-        mongo_client: MongoClient = app_extensions["mongo_client"]
-        mongo_client.admin.command("ping", maxTimeMS=timeout_ms)
-        checks["mongo"] = "ok"
-    except Exception:
-        checks["mongo"] = "down"
+    def _ping_mongo() -> str:
+        try:
+            mongo_client: MongoClient = app_extensions["mongo_client"]
+            mongo_client.admin.command("ping", maxTimeMS=timeout_ms)
+            return "ok"
+        except Exception:
+            return "down"
 
-    try:
-        redis_client: redis.Redis = app_extensions["redis_client"]
-        if redis_client.ping():
-            checks["redis"] = "ok"
-    except Exception:
-        checks["redis"] = "down"
+    def _ping_redis() -> str:
+        try:
+            redis_client: redis.Redis = app_extensions["redis_client"]
+            return "ok" if redis_client.ping() else "down"
+        except Exception:
+            return "down"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_mongo = pool.submit(_ping_mongo)
+        f_redis = pool.submit(_ping_redis)
+        checks["mongo"] = f_mongo.result()
+        checks["redis"] = f_redis.result()
 
     all_ok = all(status == "ok" for status in checks.values())
     return {"ready": all_ok, "dependencies": checks}

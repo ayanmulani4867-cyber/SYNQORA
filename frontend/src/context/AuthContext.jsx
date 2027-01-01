@@ -3,15 +3,18 @@ import {
   apiRequest,
   bumpAuthEpoch,
   getAuthEpoch,
+  getCsrfToken,
   getSessionMode,
   getTabSessionToken,
   setAuthEventHandler,
   setCsrfToken,
   setTabSessionToken,
 } from "../api.js";
+import { clearSwrCache } from "../swrCache.js";
 
 const AuthContext = createContext(null);
 const AUTH_CHANNEL_NAME = "synqora_auth";
+const FOCUS_REVALIDATE_MS = 30000;
 
 export function AuthProvider({ children }) {
   const [state, setState] = useState({
@@ -26,6 +29,7 @@ export function AuthProvider({ children }) {
   const inFlightRef = useRef(null);
   const channelRef = useRef(null);
   const readyCheckedRef = useRef(false);
+  const lastFocusCheckRef = useRef(0);
 
   const broadcastCookieChange = useCallback(() => {
     try {
@@ -104,33 +108,43 @@ export function AuthProvider({ children }) {
           }
         }
         const nextUser = me.authenticated ? me.user : null;
-        setState((prev) => ({
-          loading: false,
-          user: nextUser,
-          sessionMode: me.authenticated ? me.session_mode || currentMode : getSessionMode(),
-          runnerConfigured:
-            readyResult !== null ? Boolean(readyResult.data?.runner_configured) : prev.runnerConfigured,
-          runnerProvider:
-            readyResult !== null ? readyResult.data?.runner_provider || null : prev.runnerProvider,
-          workerOnline:
-            readyResult !== null && typeof readyResult.data?.worker_online === "boolean"
-              ? readyResult.data.worker_online
-              : prev.workerOnline,
-          readyChecked: shouldFetchReady ? true : prev.readyChecked,
-        }));
+        const nextMode = me.authenticated ? me.session_mode || currentMode : getSessionMode();
+        lastFocusCheckRef.current = Date.now();
+        setState((prev) => {
+          if (prev.user?.id !== nextUser?.id || prev.sessionMode !== nextMode) {
+            clearSwrCache();
+          }
+          return {
+            loading: false,
+            user: nextUser,
+            sessionMode: nextMode,
+            runnerConfigured:
+              readyResult !== null ? Boolean(readyResult.data?.runner_configured) : prev.runnerConfigured,
+            runnerProvider:
+              readyResult !== null ? readyResult.data?.runner_provider || null : prev.runnerProvider,
+            workerOnline:
+              readyResult !== null && typeof readyResult.data?.worker_online === "boolean"
+                ? readyResult.data.worker_online
+                : prev.workerOnline,
+            readyChecked: shouldFetchReady ? true : prev.readyChecked,
+          };
+        });
         return nextUser;
       } catch {
         if (startEpoch === getAuthEpoch()) {
           setCsrfToken("");
-          setState((prev) => ({
-            loading: false,
-            user: null,
-            sessionMode: getSessionMode(),
-            runnerConfigured: prev.runnerConfigured,
-            runnerProvider: prev.runnerProvider,
-            workerOnline: prev.workerOnline,
-            readyChecked: true,
-          }));
+          setState((prev) => {
+            if (prev.user) clearSwrCache();
+            return {
+              loading: false,
+              user: null,
+              sessionMode: getSessionMode(),
+              runnerConfigured: prev.runnerConfigured,
+              runnerProvider: prev.runnerProvider,
+              workerOnline: prev.workerOnline,
+              readyChecked: true,
+            };
+          });
         }
         return null;
       } finally {
@@ -152,6 +166,7 @@ export function AuthProvider({ children }) {
         // Isolated tabs ignore shared-cookie broadcasts from other tabs completely.
         if (getTabSessionToken()) return;
         if (event?.data?.type === "auth_changed" && event?.data?.mode === "cookie") {
+          clearSwrCache();
           refreshMe({ force: true });
         }
       };
@@ -161,25 +176,27 @@ export function AuthProvider({ children }) {
     setAuthEventHandler(({ status, code }) => {
       if (status === 401 && code === "auth_required") {
         setCsrfToken("");
+        clearSwrCache();
         if (getTabSessionToken()) {
           setTabSessionToken("");
         }
         setState((prev) => (prev.user ? { ...prev, user: null, loading: false, sessionMode: getSessionMode() } : prev));
       } else if (status === 403 && code === "password_change_required") {
+        clearSwrCache();
         refreshMe({ force: true });
       }
     });
 
     // Ensure /api/auth/me runs deterministically before initializing unauth CSRF (avoids mount race).
     refreshMe({ force: true }).then((u) => {
-      if (!u && !getTabSessionToken()) {
+      if (!u && !getTabSessionToken() && !getCsrfToken()) {
         apiRequest("/api/auth/csrf", { skipCsrfUpdate: false }).catch(() => null);
       }
     });
 
-    // Re-verify shared cookie session when user returns to a normal tab.
+    // Re-verify shared cookie session on window focus, throttled (BroadcastChannel handles instant same-browser sync).
     function onFocus() {
-      if (!getTabSessionToken()) {
+      if (!getTabSessionToken() && Date.now() - lastFocusCheckRef.current > FOCUS_REVALIDATE_MS) {
         refreshMe();
       }
     }
@@ -198,8 +215,8 @@ export function AuthProvider({ children }) {
       const epoch = bumpAuthEpoch();
       inFlightRef.current = null;
 
-      // Ensure cookie-mode login holds the latest CSRF token in case another tab rotated it.
-      if (!isolated) {
+      // Only fetch CSRF token beforehand if we do not already have one; csrf_invalid retry handles rotation.
+      if (!isolated && !getCsrfToken()) {
         try {
           const csrfRes = await apiRequest("/api/auth/csrf", { authEpoch: epoch, skipTabSession: true });
           if (csrfRes?.csrf_token) setCsrfToken(csrfRes.csrf_token);
@@ -234,6 +251,8 @@ export function AuthProvider({ children }) {
       if (epoch !== getAuthEpoch()) {
         return res.user;
       }
+      clearSwrCache();
+      lastFocusCheckRef.current = Date.now();
       if (isolated && res.session_token) {
         setTabSessionToken(res.session_token);
         setCsrfToken(res.csrf_token || "");
@@ -262,6 +281,7 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     const epoch = bumpAuthEpoch();
     inFlightRef.current = null;
+    clearSwrCache();
     const wasIsolated = Boolean(getTabSessionToken());
     try {
       await apiRequest("/api/auth/logout", { method: "POST", authEpoch: epoch });
@@ -275,6 +295,7 @@ export function AuthProvider({ children }) {
       setTabSessionToken("");
     }
     setCsrfToken("");
+    clearSwrCache();
     setState((prev) => ({
       ...prev,
       loading: false,
@@ -298,6 +319,7 @@ export function AuthProvider({ children }) {
       if (epoch !== getAuthEpoch()) {
         return res.user;
       }
+      clearSwrCache();
       if (res.session_mode === "tab_header" && res.session_token) {
         setTabSessionToken(res.session_token);
       }

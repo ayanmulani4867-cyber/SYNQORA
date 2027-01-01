@@ -408,12 +408,74 @@ def archive_problem(actor: dict[str, Any], problem_id: str) -> tuple[dict[str, A
     return {"problem": serialize_public_problem(updated, include_owner_meta=True)}, 200
 
 
+def _public_cache_prefix() -> str:
+    ns = current_app.config.get("REDIS_NAMESPACE", "synqora")
+    db_name = current_app.config.get("MONGO_DB", "synqora")
+    return f"pub:{ns}:{db_name}:"
+
+
 def _invalidate_public_topics_cache() -> None:
     try:
-        from backend.extensions import get_redis, redis_key
-        get_redis().delete(redis_key("cache", "public_topics"))
+        from backend.cache_utils import cache_delete_prefix
+        cache_delete_prefix(_public_cache_prefix())
     except Exception:
         pass
+    try:
+        from backend.extensions import get_redis, redis_key
+        r = get_redis()
+        r.delete(redis_key("cache", "public_topics"), redis_key("cache", "public_catalog"))
+    except Exception:
+        pass
+
+
+def get_public_problems_catalog(db=None) -> tuple[list[dict[str, Any]], list[str]] | None:
+    """Return cached list of serialized public published problem summaries + sorted topics.
+
+    Returns None if catalog exceeds 500 problems so callers fall back to paginated MongoDB queries.
+    Strictly contains public published metadata — never private drafts or hidden cases.
+    """
+    import json
+    from backend.cache_utils import cache_get, cache_set
+    from backend.extensions import get_redis, redis_key
+
+    testing = bool(current_app.config.get("TESTING"))
+    mem_key = f"{_public_cache_prefix()}catalog"
+    if not testing:
+        hit = cache_get(mem_key)
+        if hit is not None:
+            return hit
+
+    r_key = redis_key("cache", "public_catalog")
+    if not testing:
+        try:
+            raw = get_redis().get(r_key)
+            if raw:
+                parsed = json.loads(raw)
+                result = (parsed["items"], parsed["topics"])
+                cache_set(mem_key, result, ttl_seconds=15.0)
+                return result
+        except Exception:
+            pass
+
+    if db is None:
+        db = get_db()
+    docs = list(
+        db.problems.find({"visibility": "public", "status": "published"}, PROBLEM_LIST_PROJECTION)
+        .sort("updated_at", -1)
+        .limit(501)
+    )
+    if len(docs) > 500:
+        return None
+    items = [serialize_problem_summary(d, include_owner_meta=False, solved=False) for d in docs]
+    topics = sorted({it["topic"] for it in items if it.get("topic")})
+    result = (items, topics)
+    if not testing:
+        try:
+            get_redis().set(r_key, json.dumps({"items": items, "topics": topics}), ex=45)
+        except Exception:
+            pass
+        cache_set(mem_key, result, ttl_seconds=15.0)
+    return result
 
 
 PROBLEM_LIST_PROJECTION = {
@@ -461,6 +523,8 @@ def serialize_problem_summary(doc: dict[str, Any], include_owner_meta: bool = Fa
 
 
 def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
+
     db = get_db()
     scope = str(args.get("scope") or "public").strip().lower()
     topic = str(args.get("topic") or "").strip()
@@ -474,6 +538,44 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
         limit = min(50, max(1, int(args.get("limit", 12))))
     except (TypeError, ValueError):
         page, limit = 1, 12
+
+    # Fast cached path for public problem library (zero private data cached).
+    if scope == "public" and not bool(current_app.config.get("TESTING")):
+        catalog = get_public_problems_catalog(db)
+        if catalog is not None:
+            all_items, topics = catalog
+            solved_ids: set[str] = set()
+            if actor:
+                solved_ids = {
+                    str(pid)
+                    for pid in db.submissions.distinct(
+                        "problem_id",
+                        {"user_id": actor["_id"], "verdict": "accepted", "scope": "practice"},
+                    )
+                }
+            filtered = all_items
+            if topic:
+                t_low = topic.lower()
+                filtered = [it for it in filtered if (it.get("topic") or "").lower() == t_low]
+            if difficulty in DIFFICULTIES:
+                filtered = [it for it in filtered if it.get("difficulty") == difficulty]
+            if search:
+                q_low = search.lower()
+                filtered = [
+                    it for it in filtered
+                    if q_low in (it.get("title") or "").lower() or q_low in (it.get("topic") or "").lower()
+                ]
+            if solved_filter == "solved":
+                filtered = [it for it in filtered if it["id"] in solved_ids]
+            elif solved_filter == "unsolved":
+                filtered = [it for it in filtered if it["id"] not in solved_ids]
+            total = len(filtered)
+            skip = (page - 1) * limit
+            page_items = [
+                {**it, "solved": it["id"] in solved_ids}
+                for it in filtered[skip : skip + limit]
+            ]
+            return {"items": page_items, "total": total, "page": page, "limit": limit, "topics": topics}
 
     query: dict[str, Any] = {}
     if scope == "mine" and is_approved_faculty_or_admin(actor):
@@ -512,7 +614,7 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
             }
         ]
 
-    solved_ids: set[str] = set()
+    solved_ids = set()
     if actor:
         solved_cursor = db.submissions.distinct(
             "problem_id",
@@ -527,27 +629,11 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
     elif solved_filter == "unsolved" and solved_ids:
         query["_id"] = {"$nin": [ObjectId(pid) for pid in solved_ids]}
 
-    total = db.problems.count_documents(query)
     skip = (page - 1) * limit
-    docs = list(
-        db.problems.find(query, PROBLEM_LIST_PROJECTION)
-        .sort("updated_at", -1)
-        .skip(skip)
-        .limit(limit)
-    )
     include_owner = is_approved_faculty_or_admin(actor) and scope in {"mine", "bank"}
 
-    topics: list[str] | None = None
     if scope == "public":
         topics_query: dict[str, Any] = {"visibility": "public", "status": "published"}
-        try:
-            import json
-            from backend.extensions import get_redis, redis_key
-            raw_topics = get_redis().get(redis_key("cache", "public_topics"))
-            if raw_topics:
-                topics = json.loads(raw_topics)
-        except Exception:
-            pass
     elif actor and actor.get("role") == "admin":
         topics_query = {}
     elif scope == "mine" and actor:
@@ -557,15 +643,44 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
     else:
         topics_query = {"visibility": "public", "status": "published"}
 
-    if topics is None:
-        topics = sorted(t for t in db.problems.distinct("topic", topics_query) if t)
+    def _fetch_topics() -> list[str]:
         if scope == "public":
             try:
                 import json
                 from backend.extensions import get_redis, redis_key
-                get_redis().set(redis_key("cache", "public_topics"), json.dumps(topics), ex=60)
+                raw_topics = get_redis().get(redis_key("cache", "public_topics"))
+                if raw_topics:
+                    return json.loads(raw_topics)
             except Exception:
                 pass
+        vals = sorted(t for t in db.problems.distinct("topic", topics_query) if t)
+        if scope == "public":
+            try:
+                import json
+                from backend.extensions import get_redis, redis_key
+                get_redis().set(redis_key("cache", "public_topics"), json.dumps(vals), ex=60)
+            except Exception:
+                pass
+        return vals
+
+    def _fetch_docs() -> list[dict[str, Any]]:
+        return list(
+            db.problems.find(query, PROBLEM_LIST_PROJECTION)
+            .sort("updated_at", -1)
+            .skip(skip)
+            .limit(limit)
+        )
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_total = pool.submit(db.problems.count_documents, query)
+        f_docs = pool.submit(_fetch_docs)
+        f_topics = pool.submit(_fetch_topics) if scope != "public" else None
+        total = f_total.result()
+        docs = f_docs.result()
+        topics = f_topics.result() if f_topics is not None else None
+
+    if topics is None:
+        topics = _fetch_topics()
 
     return {
         "items": [

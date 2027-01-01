@@ -2,9 +2,13 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle2, ChevronRight, Clock, Code2, HardDrive, X } from "lucide-react";
 import { apiRequest } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
+import { getSwrData, getSwrGen, makeSwrScope, setSwrData } from "../swrCache.js";
 import { SkeletonRows } from "../components/UiHelpers.jsx";
 
 export default function ProblemsPage() {
+  const { user, sessionMode } = useAuth();
+  const scope = makeSwrScope(user, sessionMode);
   const [params, setParams] = useSearchParams();
   const [inputQ, setInputQ] = useState(params.get("q") || "");
   const [q, setQ] = useState(params.get("q") || "");
@@ -12,8 +16,20 @@ export default function ProblemsPage() {
   const [difficulty, setDifficulty] = useState("");
   const [solved, setSolved] = useState("");
   const [page, setPage] = useState(1);
-  const [res, setRes] = useState({ items: [], total: 0, topics: [] });
-  const [loading, setLoading] = useState(true);
+
+  const buildPath = () => {
+    const qs = new URLSearchParams({ scope: "public", page: String(page), limit: "12" });
+    if (q.trim()) qs.set("q", q.trim());
+    if (topic) qs.set("topic", topic);
+    if (difficulty) qs.set("difficulty", difficulty);
+    if (solved) qs.set("solved", solved);
+    return `/api/problems?${qs}`;
+  };
+
+  const initialPath = buildPath();
+  const initialCached = getSwrData(scope, initialPath, 60000);
+  const [res, setRes] = useState(initialCached || { items: [], total: 0, topics: [] });
+  const [loading, setLoading] = useState(!initialCached);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -22,7 +38,7 @@ export default function ProblemsPage() {
     setQ(paramQ);
   }, [params]);
 
-  // Smooth 250ms debounce for typing search
+  // Fast 180ms debounce for typing search
   useEffect(() => {
     const timer = setTimeout(() => {
       if (inputQ !== q) {
@@ -31,27 +47,34 @@ export default function ProblemsPage() {
         if (inputQ.trim()) setParams({ q: inputQ.trim() }, { replace: true });
         else setParams({}, { replace: true });
       }
-    }, 250);
+    }, 180);
     return () => clearTimeout(timer);
   }, [inputQ, q, setParams]);
 
   useEffect(() => {
+    const reqPath = buildPath();
+    const cached = getSwrData(scope, reqPath, 60000);
+    if (cached) {
+      setRes(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
     const controller = new AbortController();
+    const gen = getSwrGen();
     let active = true;
     async function load() {
-      setLoading(true);
       setError("");
-      const qs = new URLSearchParams({ scope: "public", page: String(page), limit: "12" });
-      if (q.trim()) qs.set("q", q.trim());
-      if (topic) qs.set("topic", topic);
-      if (difficulty) qs.set("difficulty", difficulty);
-      if (solved) qs.set("solved", solved);
       try {
-        const data = await apiRequest(`/api/problems?${qs}`, { signal: controller.signal });
+        const data = await apiRequest(reqPath, { signal: controller.signal });
+        if (gen === getSwrGen()) {
+          setSwrData(scope, reqPath, data);
+        }
         if (active) setRes(data);
       } catch (err) {
         if (err.name === "AbortError") return;
-        if (active) setError(err.message);
+        if (active && !cached) setError(err.message);
       } finally {
         if (active) setLoading(false);
       }
@@ -61,7 +84,7 @@ export default function ProblemsPage() {
       active = false;
       controller.abort();
     };
-  }, [q, topic, difficulty, solved, page]);
+  }, [scope, q, topic, difficulty, solved, page]);
 
   const hasFilters = Boolean(inputQ.trim() || topic || difficulty || solved);
   const totalPages = Math.max(1, Math.ceil((res.total || 0) / 12));

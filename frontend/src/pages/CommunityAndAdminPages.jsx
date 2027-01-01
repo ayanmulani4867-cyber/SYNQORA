@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { apiRequest, formatDateTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { getSwrData, getSwrGen, invalidateSwrPath, makeSwrScope, setSwrData } from "../swrCache.js";
 import ProgressRing from "../components/ProgressRing.jsx";
 import {
   ConfirmModal,
@@ -14,19 +15,42 @@ import {
 } from "../components/UiHelpers.jsx";
 
 export function LeaderboardPage() {
-  const { user } = useAuth();
-  const [items, setItems] = useState([]);
+  const { user, sessionMode } = useAuth();
+  const scope = makeSwrScope(user, sessionMode);
+  const path = "/api/leaderboard";
+  const initialCached = getSwrData(scope, path, 60000);
+  const [items, setItems] = useState(initialCached?.items || []);
   const [filter, setFilter] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialCached);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    setLoading(true);
-    apiRequest("/api/leaderboard")
-      .then((d) => setItems(d.items || []))
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, []);
+    const cached = getSwrData(scope, path, 60000);
+    if (cached) {
+      setItems(cached.items || []);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    const controller = new AbortController();
+    const gen = getSwrGen();
+    let active = true;
+    apiRequest(path, { signal: controller.signal })
+      .then((d) => {
+        if (gen === getSwrGen()) setSwrData(scope, path, d);
+        if (active) setItems(d.items || []);
+      })
+      .catch((e) => {
+        if (e.name !== "AbortError" && active && !cached) setError(e.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [scope]);
 
   const filtered = items.filter((r) =>
     !filter.trim() || (r.display_name || "").toLowerCase().includes(filter.trim().toLowerCase())
@@ -85,28 +109,43 @@ export function LeaderboardPage() {
 }
 
 export function ContestsPage() {
-  const { user } = useAuth();
+  const { user, sessionMode } = useAuth();
+  const scope = makeSwrScope(user, sessionMode);
+  const path = "/api/contests";
   const toast = useToast();
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initialCached = getSwrData(scope, path, 60000);
+  const [items, setItems] = useState(initialCached?.items || []);
+  const [loading, setLoading] = useState(!initialCached);
   const [title, setTitle] = useState("");
   const [duration, setDuration] = useState(90);
   const [startAt, setStartAt] = useState("");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [error, setError] = useState("");
 
-  async function load() {
-    setLoading(true);
+  async function load({ silent = false } = {}) {
+    const cached = getSwrData(scope, path, 60000);
+    if (!silent && !cached) setLoading(true);
+    const gen = getSwrGen();
     try {
-      const d = await apiRequest("/api/contests");
+      const d = await apiRequest(path);
+      if (gen === getSwrGen()) setSwrData(scope, path, d);
       setItems(d.items || []);
     } catch (e) {
-      setError(e.message);
+      if (!cached) setError(e.message);
     } finally {
       setLoading(false);
     }
   }
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    const cached = getSwrData(scope, path, 60000);
+    if (cached) {
+      setItems(cached.items || []);
+      setLoading(false);
+      load({ silent: true });
+    } else {
+      load();
+    }
+  }, [scope]);
 
   async function addContest(e) {
     e.preventDefault();
@@ -116,10 +155,11 @@ export function ContestsPage() {
         method: "POST",
         body: { title, duration_minutes: Number(duration), start_at: startAt ? new Date(startAt).toISOString() : null },
       });
+      invalidateSwrPath(scope, path);
       setTitle("");
       setStartAt("");
       toast.success("Public contest scheduled.");
-      await load();
+      await load({ silent: true });
     } catch (err) {
       setError(err.message);
     }
@@ -129,9 +169,10 @@ export function ContestsPage() {
     if (!deleteTarget) return;
     try {
       await apiRequest(`/api/admin/contests/${deleteTarget.id}`, { method: "DELETE" });
+      invalidateSwrPath(scope, path);
       toast.success(`Removed "${deleteTarget.title}".`);
       setDeleteTarget(null);
-      await load();
+      await load({ silent: true });
     } catch (err) {
       toast.error(err.message);
     }
@@ -191,21 +232,43 @@ export function ContestsPage() {
 }
 
 export function SubmissionsPage() {
-  const { user } = useAuth();
-  const [items, setItems] = useState([]);
+  const { user, sessionMode } = useAuth();
+  const scope = makeSwrScope(user, sessionMode);
   const [verdict, setVerdict] = useState("");
-  const [loading, setLoading] = useState(false);
+  const reqPath = `/api/submissions${verdict ? `?verdict=${encodeURIComponent(verdict)}` : ""}`;
+  const initialCached = user ? getSwrData(scope, reqPath, 60000) : null;
+  const [items, setItems] = useState(initialCached?.items || []);
+  const [loading, setLoading] = useState(Boolean(user) && !initialCached);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!user) return;
-    setLoading(true);
-    const qs = verdict ? `?verdict=${encodeURIComponent(verdict)}` : "";
-    apiRequest(`/api/submissions${qs}`)
-      .then((d) => setItems(d.items || []))
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, [user, verdict]);
+    const cached = getSwrData(scope, reqPath, 60000);
+    if (cached) {
+      setItems(cached.items || []);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    const controller = new AbortController();
+    const gen = getSwrGen();
+    let active = true;
+    apiRequest(reqPath, { signal: controller.signal })
+      .then((d) => {
+        if (gen === getSwrGen()) setSwrData(scope, reqPath, d);
+        if (active) setItems(d.items || []);
+      })
+      .catch((e) => {
+        if (e.name !== "AbortError" && active && !cached) setError(e.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [user, scope, reqPath]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -278,18 +341,39 @@ export function SubmissionsPage() {
 }
 
 export function AnalyticsPage() {
-  const { user } = useAuth();
-  const [dash, setDash] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const { user, sessionMode } = useAuth();
+  const scope = makeSwrScope(user, sessionMode);
+  const path = "/api/dashboard/student";
+  const initialCached = user ? getSwrData(scope, path, 60000) : null;
+  const [dash, setDash] = useState(initialCached);
+  const [loading, setLoading] = useState(Boolean(user) && !initialCached);
 
   useEffect(() => {
     if (!user) return;
-    setLoading(true);
-    apiRequest("/api/dashboard/student")
-      .then(setDash)
+    const cached = getSwrData(scope, path, 60000);
+    if (cached) {
+      setDash(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    const controller = new AbortController();
+    const gen = getSwrGen();
+    let active = true;
+    apiRequest(path, { signal: controller.signal })
+      .then((res) => {
+        if (gen === getSwrGen()) setSwrData(scope, path, res);
+        if (active) setDash(res);
+      })
       .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [user]);
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [user, scope]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>

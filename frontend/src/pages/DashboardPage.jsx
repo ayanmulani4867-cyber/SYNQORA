@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { apiRequest, formatDateTime, formatRelativeTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { getSwrData, getSwrGen, makeSwrScope, setSwrData } from "../swrCache.js";
 import ProgressRing from "../components/ProgressRing.jsx";
 import { SkeletonKpis, SkeletonRows } from "../components/UiHelpers.jsx";
 import heroLaptop from "../assets/hero-laptop.webp";
@@ -37,31 +38,49 @@ function KpiTile({ icon: Icon, tone, label, value, subtitle, explain }) {
   );
 }
 
-function StudentDashboard({ user, onOpenJoinTest }) {
-  const [data, setData] = useState(null);
-  const [publicProblems, setPublicProblems] = useState([]);
-  const [loading, setLoading] = useState(true);
+function StudentDashboard({ user, sessionMode, onOpenJoinTest }) {
+  const scope = makeSwrScope(user, sessionMode);
+  const path = user ? "/api/dashboard/student" : "/api/problems?limit=5";
+  const initialCached = getSwrData(scope, path, 60000);
+  const [data, setData] = useState(user ? initialCached : null);
+  const [publicProblems, setPublicProblems] = useState(!user ? initialCached?.items || [] : []);
+  const [loading, setLoading] = useState(!initialCached);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const controller = new AbortController();
-    let active = true;
-    async function load() {
+    const cached = getSwrData(scope, path, 60000);
+    if (cached) {
+      if (user) {
+        setData(cached);
+        setPublicProblems([]);
+      } else {
+        setPublicProblems(cached.items || []);
+        setData(null);
+      }
+      setLoading(false);
+    } else {
       setLoading(true);
-      setError("");
       setData(null);
       setPublicProblems([]);
+    }
+
+    const controller = new AbortController();
+    const gen = getSwrGen();
+    let active = true;
+    async function load() {
+      setError("");
       try {
-        if (user) {
-          const dash = await apiRequest("/api/dashboard/student", { signal: controller.signal });
-          if (active) setData(dash);
-        } else {
-          const probs = await apiRequest("/api/problems?limit=5", { signal: controller.signal });
-          if (active) setPublicProblems(probs.items || []);
+        const payload = await apiRequest(path, { signal: controller.signal });
+        if (gen === getSwrGen()) {
+          setSwrData(scope, path, payload);
+        }
+        if (active) {
+          if (user) setData(payload);
+          else setPublicProblems(payload.items || []);
         }
       } catch (err) {
         if (err.name === "AbortError") return;
-        if (active) setError(err.message);
+        if (active && !cached) setError(err.message);
       } finally {
         if (active) setLoading(false);
       }
@@ -71,7 +90,7 @@ function StudentDashboard({ user, onOpenJoinTest }) {
       active = false;
       controller.abort();
     };
-  }, [user?.id]);
+  }, [scope, path, user?.id]);
 
   const metrics = data?.metrics || {
     problems_solved: 0,
@@ -322,15 +341,32 @@ function StudentDashboard({ user, onOpenJoinTest }) {
   );
 }
 
-function FacultyDashboard({ user }) {
-  const [data, setData] = useState(null);
+function FacultyDashboard({ user, sessionMode }) {
+  const scope = makeSwrScope(user, sessionMode);
+  const path = "/api/dashboard/faculty";
+  const initialCached = getSwrData(scope, path, 60000);
+  const [data, setData] = useState(initialCached);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    apiRequest("/api/dashboard/faculty")
-      .then(setData)
-      .catch((err) => setError(err.message));
-  }, []);
+    const cached = getSwrData(scope, path, 60000);
+    if (cached) setData(cached);
+    const controller = new AbortController();
+    const gen = getSwrGen();
+    let active = true;
+    apiRequest(path, { signal: controller.signal })
+      .then((res) => {
+        if (gen === getSwrGen()) setSwrData(scope, path, res);
+        if (active) setData(res);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError" && active && !cached) setError(err.message);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [scope]);
 
   const isPending = user.faculty_status !== "approved";
   const metrics = data?.metrics || { owned_tests: 0, owned_batches: 0, private_problems: 0, pending_evaluations: 0 };
@@ -360,7 +396,7 @@ function FacultyDashboard({ user }) {
           </div>
         </div>
         <div className="cz-hero-media">
-          <img src={heroLaptop} alt="Illustration of coding laptop" className="cz-hero-img" />
+          <img src={heroLaptop} width={800} height={450} decoding="async" fetchPriority="high" alt="Illustration of coding laptop" className="cz-hero-img" />
         </div>
       </section>
 
@@ -441,15 +477,32 @@ function FacultyDashboard({ user }) {
   );
 }
 
-function AdminDashboard({ user }) {
-  const [data, setData] = useState(null);
+function AdminDashboard({ user, sessionMode }) {
+  const scope = makeSwrScope(user, sessionMode);
+  const path = "/api/admin/overview";
+  const initialCached = getSwrData(scope, path, 60000);
+  const [data, setData] = useState(initialCached);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    apiRequest("/api/admin/overview")
-      .then(setData)
-      .catch((err) => setError(err.message));
-  }, []);
+    const cached = getSwrData(scope, path, 60000);
+    if (cached) setData(cached);
+    const controller = new AbortController();
+    const gen = getSwrGen();
+    let active = true;
+    apiRequest(path, { signal: controller.signal })
+      .then((res) => {
+        if (gen === getSwrGen()) setSwrData(scope, path, res);
+        if (active) setData(res);
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError" && active && !cached) setError(err.message);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [scope]);
 
   const m = data?.metrics || { total_users: 0, pending_faculty: 0, public_problems: 0, queued_jobs: 0, failed_jobs: 0 };
 
@@ -472,7 +525,7 @@ function AdminDashboard({ user }) {
           </div>
         </div>
         <div className="cz-hero-media">
-          <img src={heroLaptop} alt="Illustration of coding laptop" className="cz-hero-img" />
+          <img src={heroLaptop} width={800} height={450} decoding="async" fetchPriority="high" alt="Illustration of coding laptop" className="cz-hero-img" />
         </div>
       </section>
 
@@ -540,9 +593,40 @@ function AdminDashboard({ user }) {
 }
 
 export default function DashboardPage({ onOpenJoinTest }) {
-  const { user, loading } = useAuth();
-  if (loading) return <div className="cz-card cz-empty">Loading dashboard…</div>;
-  if (user?.role === "admin") return <AdminDashboard user={user} />;
-  if (user?.role === "faculty") return <FacultyDashboard user={user} />;
-  return <StudentDashboard user={user} onOpenJoinTest={onOpenJoinTest} />;
+  const { user, loading, sessionMode } = useAuth();
+  if (loading) {
+    return (
+      <>
+        <section className="cz-hero" aria-label="Loading dashboard">
+          <div>
+            <p className="cz-hero-kicker">Welcome to</p>
+            <h1>SYNQORA</h1>
+            <p className="cz-hero-subtitle">
+              Practice full programs from a blank editor or sign in to join a timed classroom test.
+            </p>
+            <div className="cz-hero-actions">
+              <Link to="/problems" className="cz-btn cz-btn-primary">
+                Explore Problems <ArrowRight size={16} aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+          <div className="cz-hero-media">
+            <img
+              src={heroLaptop}
+              width={800}
+              height={450}
+              decoding="async"
+              fetchPriority="high"
+              alt="Original illustration of a laptop showing syntax-highlighted code next to a small potted plant"
+              className="cz-hero-img"
+            />
+          </div>
+        </section>
+        <SkeletonKpis count={4} />
+      </>
+    );
+  }
+  if (user?.role === "admin") return <AdminDashboard user={user} sessionMode={sessionMode} />;
+  if (user?.role === "faculty") return <FacultyDashboard user={user} sessionMode={sessionMode} />;
+  return <StudentDashboard user={user} sessionMode={sessionMode} onOpenJoinTest={onOpenJoinTest} />;
 }

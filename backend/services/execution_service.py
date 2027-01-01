@@ -597,6 +597,14 @@ def list_user_submissions(
 
 def _invalidate_leaderboard_cache() -> None:
     try:
+        from flask import current_app
+        from backend.cache_utils import cache_delete
+        ns = current_app.config.get("REDIS_NAMESPACE", "synqora")
+        db_name = current_app.config.get("MONGO_DB", "synqora")
+        cache_delete(f"pub:{ns}:{db_name}:leaderboard")
+    except Exception:
+        pass
+    try:
         get_redis().delete(redis_key("cache", "public_leaderboard"))
     except Exception:
         pass
