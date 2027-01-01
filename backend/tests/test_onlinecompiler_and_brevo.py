@@ -6,9 +6,11 @@ import pytest
 import requests
 
 from backend.services import mail_service
+from backend.extensions import create_worker_redis_client
 from backend.services.mail_service import MailDeliveryError, send_email
 from backend.services.runner_adapter import (
     OnlineCompilerAdapter,
+    RunnerPermanentError,
     RunnerUnavailableError,
     build_runner_from_config,
     resolve_runner_provider,
@@ -162,3 +164,114 @@ def test_brevo_http_api_mail_and_ip_hint(app, monkeypatch):
             send_email("student@example.org", "Verify", "Code 123456")
     assert "Brevo Security" in str(exc_info.value)
     assert "xkeysib-test-only" not in str(exc_info.value)
+
+
+def test_onlinecompiler_hardening_url_bearer_compile_errors_and_permanent_4xx():
+    # URL normalization + accidental Bearer prefix stripping
+    adapter = OnlineCompilerAdapter(api_key="Bearer oc-raw-123", api_url="https://api.onlinecompiler.io")
+    assert adapter.api_url == "https://api.onlinecompiler.io/api/run-code-sync/"
+    assert adapter.api_key == "oc-raw-123"
+
+    # Explicit non-onlinecompiler RUNNER_URL must not leak into OnlineCompilerAdapter
+    oc_empty = build_runner_from_config(
+        {
+            "RUNNER_PROVIDER": "onlinecompiler",
+            "ONLINECOMPILER_API_KEY": "",
+            "RUNNER_URL": "https://judge0-ce.p.rapidapi.com",
+            "RUNNER_TOKEN": "rapidapi-secret",
+        }
+    )
+    assert isinstance(oc_empty, OnlineCompilerAdapter)
+    assert oc_empty.is_configured is False
+
+    # Missing status with exit_code=0 is still ok
+    assert adapter.normalize_result({"output": "30\n", "exit_code": 0}, "python")["outcome"] == "ok"
+
+    # C/C++ compile error with NON-ZERO time & linker error still classified as compile_error
+    r_cpp_ce = adapter.normalize_result(
+        {
+            "status": "error",
+            "exit_code": 1,
+            "time": "0.025",
+            "error": "main.cpp:4:5: error: expected ';' before 'return'\n",
+        },
+        "cpp",
+    )
+    assert r_cpp_ce["outcome"] == "compile_error"
+
+    r_ld_ce = adapter.normalize_result(
+        {
+            "status": "error",
+            "exit_code": 1,
+            "time": "0.030",
+            "error": "/usr/bin/ld: undefined reference to `foo()'\ncollect2: error: ld returned 1 exit status\n",
+        },
+        "cpp",
+    )
+    assert r_ld_ce["outcome"] == "compile_error"
+
+    # Java wrong public class name compile error
+    r_java_cls = adapter.normalize_result(
+        {
+            "status": "error",
+            "exit_code": 1,
+            "time": "0.42",
+            "error": "Solution.java:1: error: class Solution is public, should be declared in a file named Solution.java\n",
+        },
+        "java",
+    )
+    assert r_java_cls["outcome"] == "compile_error"
+
+    # API-level error with exit_code=None becomes infra_error, not runtime_error
+    r_api_err = adapter.normalize_result(
+        {"status": "error", "exit_code": None, "error": "Invalid compiler identifier"},
+        "python",
+    )
+    assert r_api_err["outcome"] == "infra_error"
+
+    # String signal SIGKILL -> memory_limit
+    assert (
+        adapter.normalize_result({"status": "error", "exit_code": 1, "signal": "SIGKILL"}, "c")["outcome"]
+        == "memory_limit"
+    )
+
+    # HTTP 401 raises RunnerPermanentError immediately (1 attempt, not 3 retries) and never leaks key
+    calls = {"count": 0}
+
+    class _AuthFailSession:
+        def post(self, *args, **kwargs):
+            calls["count"] += 1
+            return _FakeResponse(401, {"error": "Bad key oc-raw-123"})
+
+    adapter._session = _AuthFailSession()
+    with pytest.raises(RunnerPermanentError) as exc_info:
+        adapter.execute("python", "print(1)")
+    assert calls["count"] == 1
+    assert "oc-raw-123" not in str(exc_info.value)
+
+    # HTTP 429 retries and respects Retry-After
+    rl_calls = {"count": 0}
+
+    class _RateLimitThenOkSession:
+        def post(self, *args, **kwargs):
+            rl_calls["count"] += 1
+            if rl_calls["count"] == 1:
+                resp = _FakeResponse(429, {"error": "rate limited"})
+                resp.headers = {"Retry-After": "0.5"}
+                return resp
+            return _FakeResponse(200, {"status": "success", "exit_code": 0, "output": "30\n"})
+
+    adapter._session = _RateLimitThenOkSession()
+    res_ok = adapter.execute("python", "print(30)")
+    assert rl_calls["count"] == 2
+    assert res_ok["outcome"] == "ok"
+
+
+def test_worker_redis_client_socket_timeout_exceeds_block_ms():
+    client = create_worker_redis_client("redis://127.0.0.1:6379/0", block_ms=15000, connect_timeout_ms=5000)
+    try:
+        kwargs = client.connection_pool.connection_kwargs
+        assert kwargs["socket_timeout"] >= 25.0
+        assert kwargs["socket_connect_timeout"] >= 5.0
+    finally:
+        client.close()

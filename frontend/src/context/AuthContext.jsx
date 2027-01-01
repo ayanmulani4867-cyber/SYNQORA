@@ -19,6 +19,9 @@ export function AuthProvider({ children }) {
     user: null,
     sessionMode: getSessionMode(),
     runnerConfigured: false,
+    runnerProvider: null,
+    workerOnline: null,
+    readyChecked: false,
   });
   const inFlightRef = useRef(null);
   const channelRef = useRef(null);
@@ -30,6 +33,36 @@ export function AuthProvider({ children }) {
     } catch {
       // Ignore BroadcastChannel errors on unsupported environments.
     }
+  }, []);
+
+  const refreshReady = useCallback(async () => {
+    try {
+      const resp = await fetch("/api/ready", { cache: "no-store" });
+      const contentType = resp.headers?.get?.("content-type") || "";
+      const ready = contentType.includes("application/json") || !resp.headers
+        ? await resp.json()
+        : null;
+      if (ready && typeof ready === "object") {
+        const configured = Boolean(ready.runner_configured);
+        // Only lock readyCheckedRef permanently once /api/ready confirms runner is configured;
+        // transient cold-start/503 responses must remain re-checkable.
+        if (resp.ok && configured) {
+          readyCheckedRef.current = true;
+        }
+        setState((prev) => ({
+          ...prev,
+          runnerConfigured: configured,
+          runnerProvider: ready.runner_provider || null,
+          workerOnline: typeof ready.worker_online === "boolean" ? ready.worker_online : prev.workerOnline,
+          readyChecked: true,
+        }));
+        return ready;
+      }
+    } catch {
+      // Leave readyCheckedRef false so subsequent retries can recover after cold start.
+    }
+    setState((prev) => ({ ...prev, readyChecked: true }));
+    return null;
   }, []);
 
   const refreshMe = useCallback(async ({ force = false } = {}) => {
@@ -45,11 +78,16 @@ export function AuthProvider({ children }) {
         const mePromise = apiRequest("/api/auth/me", { authEpoch: startEpoch });
         const readyPromise = shouldFetchReady
           ? fetch("/api/ready", { cache: "no-store" })
-              .then((r) => r.json())
-              .catch(() => ({ runner_configured: false }))
+              .then(async (r) => {
+                const ct = r.headers?.get?.("content-type") || "";
+                if (r.headers && ct && !ct.includes("application/json")) return null;
+                const data = await r.json();
+                return { ok: Boolean(r.ok ?? true), data };
+              })
+              .catch(() => null)
           : Promise.resolve(null);
-        const [me, ready] = await Promise.all([mePromise, readyPromise]);
-        if (ready !== null) {
+        const [me, readyResult] = await Promise.all([mePromise, readyPromise]);
+        if (readyResult?.ok && readyResult.data?.runner_configured) {
           readyCheckedRef.current = true;
         }
         // Drop stale response if login/logout/another refresh superseded this request.
@@ -70,7 +108,15 @@ export function AuthProvider({ children }) {
           loading: false,
           user: nextUser,
           sessionMode: me.authenticated ? me.session_mode || currentMode : getSessionMode(),
-          runnerConfigured: ready !== null ? Boolean(ready.runner_configured) : prev.runnerConfigured,
+          runnerConfigured:
+            readyResult !== null ? Boolean(readyResult.data?.runner_configured) : prev.runnerConfigured,
+          runnerProvider:
+            readyResult !== null ? readyResult.data?.runner_provider || null : prev.runnerProvider,
+          workerOnline:
+            readyResult !== null && typeof readyResult.data?.worker_online === "boolean"
+              ? readyResult.data.worker_online
+              : prev.workerOnline,
+          readyChecked: shouldFetchReady ? true : prev.readyChecked,
         }));
         return nextUser;
       } catch {
@@ -81,6 +127,9 @@ export function AuthProvider({ children }) {
             user: null,
             sessionMode: getSessionMode(),
             runnerConfigured: prev.runnerConfigured,
+            runnerProvider: prev.runnerProvider,
+            workerOnline: prev.workerOnline,
+            readyChecked: true,
           }));
         }
         return null;
@@ -268,8 +317,8 @@ export function AuthProvider({ children }) {
   );
 
   const value = useMemo(
-    () => ({ ...state, refreshMe, login, logout, changePassword }),
-    [state, refreshMe, login, logout, changePassword]
+    () => ({ ...state, refreshMe, refreshReady, login, logout, changePassword }),
+    [state, refreshMe, refreshReady, login, logout, changePassword]
   );
 
   return (

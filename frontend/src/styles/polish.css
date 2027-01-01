@@ -376,6 +376,84 @@ html {
 }
 
 /* Respect reduced motion */
+@keyframes czSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cz-spin {
+  animation: czSpin 0.8s linear infinite;
+}
+
+.cz-console {
+  max-height: 310px;
+}
+
+.cz-console-output {
+  margin-top: 0;
+  min-height: 128px;
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-x: auto;
+  word-break: break-word;
+}
+
+.cz-console-pre {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--cz-surface);
+  border: 1px solid var(--cz-border);
+  font-family: var(--cz-font-mono);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cz-console-pre.error {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: var(--cz-danger);
+}
+
+.cz-verdict-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cz-case-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-family: var(--cz-font-sans);
+}
+
+.cz-case-pill.accepted {
+  background: var(--cz-success-bg);
+  color: var(--cz-success);
+}
+
+.cz-case-pill.wrong_answer,
+.cz-case-pill.compile_error,
+.cz-case-pill.runtime_error {
+  background: var(--cz-danger-bg);
+  color: var(--cz-danger);
+}
+
+.cz-case-pill.timeout,
+.cz-case-pill.memory_limit,
+.cz-case-pill.infra_error {
+  background: var(--cz-warning-bg);
+  color: var(--cz-warning);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -384,7 +462,8 @@ html {
   .cz-modal-anim,
   .cz-modal-overlay,
   .cz-toast,
-  .cz-skeleton {
+  .cz-skeleton,
+  .cz-spin {
     animation: none !important;
   }
   * {

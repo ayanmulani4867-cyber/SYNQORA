@@ -78,12 +78,18 @@ def enqueue_job(
 
 
 def claim_job_lease(db: Database, job_key: str, worker_name: str, lease_seconds: int = 60) -> dict[str, Any] | None:
-    """Atomically acquire a lease for a queued or stale-leased job."""
+    """Atomically acquire a lease for a queued or stale-leased job within its retry budget."""
     now = utcnow()
     lease_until = now + timedelta(seconds=lease_seconds)
     return db.grading_jobs.find_one_and_update(
         {
             "job_key": job_key,
+            "$expr": {
+                "$lt": [
+                    {"$ifNull": ["$attempts", 0]},
+                    {"$ifNull": ["$max_retries", 3]},
+                ]
+            },
             "$or": [
                 {"status": "queued", "next_attempt_at": {"$lte": now}},
                 {"status": "processing", "lease_until": {"$lte": now}},
@@ -102,6 +108,15 @@ def claim_job_lease(db: Database, job_key: str, worker_name: str, lease_seconds:
     )
 
 
+def renew_job_lease(db: Database, job_key: str, worker_name: str, lease_seconds: int = 60) -> None:
+    """Extend an active job lease during long multi-case grading runs."""
+    now = utcnow()
+    db.grading_jobs.update_one(
+        {"job_key": job_key, "status": "processing", "lease_owner": worker_name},
+        {"$set": {"lease_until": now + timedelta(seconds=lease_seconds), "updated_at": now}},
+    )
+
+
 def mark_job_done(db: Database, job_key: str) -> None:
     now = utcnow()
     db.grading_jobs.update_one(
@@ -111,12 +126,16 @@ def mark_job_done(db: Database, job_key: str) -> None:
 
 
 def mark_job_retry_or_fail(
-    db: Database, job_doc: dict[str, Any], error_text: str, retry_delay_seconds: int = 5
+    db: Database,
+    job_doc: dict[str, Any],
+    error_text: str,
+    retry_delay_seconds: int = 5,
+    force_fail: bool = False,
 ) -> str:
     now = utcnow()
     attempts = int(job_doc.get("attempts", 1))
     max_retries = int(job_doc.get("max_retries", 3))
-    if attempts < max_retries:
+    if not force_fail and attempts < max_retries:
         db.grading_jobs.update_one(
             {"_id": job_doc["_id"]},
             {
@@ -148,21 +167,81 @@ def mark_job_retry_or_fail(
     return "failed"
 
 
+def has_pending_jobs(db: Database) -> bool:
+    """Return True if any queued job is awaiting reconciliation or execution."""
+    return (
+        db.grading_jobs.count_documents(
+            {"status": "queued", "enqueued_to_redis": False},
+            limit=1,
+        )
+        > 0
+    )
+
+
 def reconcile_missed_jobs(db: Database, redis_client, namespace: str, stream_name: str, limit: int = 50) -> int:
     """Re-publish MongoDB queued/stale jobs that Redis missed or lost on restart."""
     now = utcnow()
-    candidates = db.grading_jobs.find(
-        {
-            "$or": [
-                {"status": "queued", "enqueued_to_redis": False, "next_attempt_at": {"$lte": now}},
-                {"status": "processing", "lease_until": {"$lte": now}},
-            ]
-        }
-    ).limit(limit)
+    candidates = list(
+        db.grading_jobs.find(
+            {
+                "$or": [
+                    {"status": "queued", "enqueued_to_redis": False, "next_attempt_at": {"$lte": now}},
+                    {"status": "processing", "lease_until": {"$lte": now}},
+                ]
+            }
+        ).limit(limit)
+    )
 
     full_stream = stream_key(namespace, stream_name)
     republished = 0
     for job in candidates:
+        attempts = int(job.get("attempts", 0))
+        max_retries = int(job.get("max_retries", 3))
+        if job.get("status") == "processing" and attempts >= max_retries:
+            db.grading_jobs.update_one(
+                {"_id": job["_id"]},
+                {
+                    "$set": {
+                        "status": "failed",
+                        "lease_owner": None,
+                        "lease_until": None,
+                        "last_error": "max_retries_exhausted_stale_lease",
+                        "updated_at": now,
+                    }
+                },
+            )
+            # Ensure associated run/submission does not remain permanently stuck in running/grading.
+            from backend.security import parse_object_id
+
+            ref_oid = parse_object_id(job.get("ref_id"))
+            if ref_oid is not None:
+                if job.get("kind") == "practice_run":
+                    db.runs.update_one(
+                        {"_id": ref_oid, "status": {"$in": ["queued", "running"]}},
+                        {
+                            "$set": {
+                                "status": "failed",
+                                "outcome": "infra_error",
+                                "message": "Execution timed out after repeated worker interruptions.",
+                                "completed_at": now,
+                            }
+                        },
+                    )
+                elif job.get("kind") == "submission":
+                    db.submissions.update_one(
+                        {"_id": ref_oid, "status": {"$in": ["queued", "grading"]}},
+                        {
+                            "$set": {
+                                "status": "infra_error",
+                                "verdict": "infra_error",
+                                "infra_error": True,
+                                "error_summary": "Grading timed out after repeated worker interruptions.",
+                                "graded_at": now,
+                            }
+                        },
+                    )
+            continue
+
         try:
             if job.get("status") == "processing":
                 db.grading_jobs.update_one(

@@ -1,0 +1,259 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "./context/AuthContext.jsx";
+import { ToastProvider } from "./components/UiHelpers.jsx";
+import PracticeWorkspace from "./pages/PracticeWorkspace.jsx";
+
+vi.mock("@monaco-editor/react", () => ({
+  default: ({ value, onChange }) => (
+    <textarea
+      aria-label="Mock Monaco editor"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  ),
+}));
+
+const SAMPLE_PROBLEM = {
+  id: "650000000000000000000001",
+  title: "Sum of Two Integers",
+  topic: "Basics",
+  difficulty: "easy",
+  statement: "Read two integers and print their sum.",
+  input_format: "Two integers a and b.",
+  output_format: "Print a + b.",
+  constraints: "-1000 <= a, b <= 1000",
+  allowed_languages: ["c", "cpp", "java", "python"],
+  time_limit_ms: 1000,
+  memory_limit_mb: 128,
+  checker_mode: "exact",
+  sample_cases: [{ input: "10 20\n", output: "30", explanation: "10 + 20 = 30" }],
+};
+
+function jsonResp(data, ok = true, status = 200) {
+  return Promise.resolve({
+    ok,
+    status,
+    headers: { get: () => "application/json" },
+    json: async () => data,
+  });
+}
+
+function renderWorkspace() {
+  return render(
+    <ToastProvider>
+      <AuthProvider>
+        <MemoryRouter initialEntries={[`/practice/${SAMPLE_PROBLEM.id}`]}>
+          <Routes>
+            <Route path="/practice/:id" element={<PracticeWorkspace />} />
+          </Routes>
+        </MemoryRouter>
+      </AuthProvider>
+    </ToastProvider>
+  );
+}
+
+describe("PracticeWorkspace Run Code & Submit Solution", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    window.sessionStorage.clear();
+  });
+
+  it("runs custom input, updates input, submits Accepted/WA/CE, and prevents duplicate submits", async () => {
+    let runCounter = 0;
+    let submitPostCount = 0;
+    const runStore = {};
+    const subStore = {};
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url, init = {}) => {
+        const u = String(url);
+        const method = (init.method || "GET").toUpperCase();
+        if (u.includes("/api/auth/me")) {
+          return jsonResp({
+            authenticated: true,
+            csrf_token: "csrf-1",
+            user: { id: "u1", username: "student1", role: "student", display_name: "Student 1" },
+          });
+        }
+        if (u.includes("/api/ready")) {
+          return jsonResp({ status: "ready", runner_configured: true, runner_provider: "onlinecompiler", worker_online: true });
+        }
+        if (u.includes(`/api/problems/${SAMPLE_PROBLEM.id}`)) {
+          return jsonResp({ problem: SAMPLE_PROBLEM });
+        }
+        if (u.includes("/api/drafts") && method === "GET") {
+          return jsonResp({ draft: { source: "", revision: 0 } });
+        }
+        if (u.includes("/api/drafts") && method === "PUT") {
+          return jsonResp({ draft: { source: "", revision: 1 } });
+        }
+        if (u === "/api/runs" && method === "POST") {
+          const body = JSON.parse(init.body);
+          runCounter += 1;
+          const id = `run-${runCounter}`;
+          if (body.source.includes("INVALID")) {
+            runStore[id] = {
+              id,
+              status: "completed",
+              outcome: "compile_error",
+              stdout: "",
+              stderr: "",
+              compile_output: "SyntaxError: invalid syntax",
+              message: "",
+              runtime_ms: 15,
+              memory_kb: 1024,
+            };
+          } else {
+            const nums = body.stdin.trim().split(/\s+/).map(Number);
+            runStore[id] = {
+              id,
+              status: "completed",
+              outcome: "ok",
+              stdout: `${nums[0] + nums[1]}\n`,
+              stderr: "",
+              compile_output: "",
+              message: "",
+              runtime_ms: 12,
+              memory_kb: 9000,
+            };
+          }
+          return jsonResp({ job_id: id, run: { id, status: "queued" } }, true, 202);
+        }
+        if (u.startsWith("/api/runs/") && method === "GET") {
+          const id = u.split("/").pop();
+          return jsonResp({ run: runStore[id] });
+        }
+        if (u === "/api/submissions" && method === "POST") {
+          submitPostCount += 1;
+          const body = JSON.parse(init.body);
+          const id = `sub-${submitPostCount}`;
+          if (body.source.includes("WRONG")) {
+            subStore[id] = {
+              id,
+              status: "graded",
+              verdict: "wrong_answer",
+              passed_count: 0,
+              total_count: 3,
+              score_percent: 0,
+              case_outcomes: [
+                { case_index: 0, verdict: "wrong_answer", runtime_ms: 10 },
+                { case_index: 1, verdict: "wrong_answer", runtime_ms: 10 },
+                { case_index: 2, verdict: "wrong_answer", runtime_ms: 10 },
+              ],
+              compile_error_summary: "",
+              infra_error: false,
+            };
+          } else {
+            subStore[id] = {
+              id,
+              status: "graded",
+              verdict: "accepted",
+              passed_count: 3,
+              total_count: 3,
+              score_percent: 100,
+              case_outcomes: [
+                { case_index: 0, verdict: "accepted", runtime_ms: 10 },
+                { case_index: 1, verdict: "accepted", runtime_ms: 12 },
+                { case_index: 2, verdict: "accepted", runtime_ms: 11 },
+              ],
+              compile_error_summary: "",
+              infra_error: false,
+            };
+          }
+          return jsonResp(
+            {
+              job_id: id,
+              submission: { id, status: "queued", verdict: null, passed_count: 0, total_count: 3, score_percent: 0 },
+            },
+            true,
+            202
+          );
+        }
+        if (u.startsWith("/api/submissions/") && method === "GET") {
+          const id = u.split("/").pop();
+          return jsonResp({ submission: subStore[id] });
+        }
+        return jsonResp({});
+      })
+    );
+
+    renderWorkspace();
+    await waitFor(() => expect(screen.getByRole("heading", { name: /Sum of Two Integers/i })).toBeInTheDocument());
+
+    const editor = await screen.findByLabelText(/Mock Monaco editor/i);
+    fireEvent.change(editor, { target: { value: "a,b=map(int,input().split())\nprint(a+b)" } });
+
+    // Run with default sample input (10 20)
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    await waitFor(() => expect(screen.getByText(/Matches Sample 1/i)).toBeInTheDocument(), { timeout: 3000 });
+    expect(document.querySelector(".cz-console-pre")?.textContent?.trim()).toBe("30");
+
+    // Change custom input (7 8) and run again
+    const stdinBox = screen.getByLabelText(/Custom Input/i);
+    fireEvent.change(stdinBox, { target: { value: "7 8" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    await waitFor(() => expect(document.querySelector(".cz-console-pre")?.textContent?.trim()).toBe("15"), { timeout: 3000 });
+
+    // Double-click Submit -> only 1 POST sent, displays Accepted & 100% score
+    const submitBtn = screen.getByRole("button", { name: /^Submit$/i });
+    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(screen.getByText(/Score: 100% \(3 \/ 3 passed\)/i)).toBeInTheDocument(), { timeout: 3000 });
+    expect(screen.getAllByText(/Accepted/i).length).toBeGreaterThanOrEqual(1);
+    expect(submitPostCount).toBe(1);
+
+    // Wrong Answer displays formatted verdict & 0% score
+    fireEvent.change(editor, { target: { value: "# WRONG\nprint(30)" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Submit$/i }));
+    await waitFor(() => expect(screen.getByText(/Score: 0% \(0 \/ 3 passed\)/i)).toBeInTheDocument(), { timeout: 3000 });
+    expect(screen.getAllByText(/Wrong Answer/i).length).toBeGreaterThanOrEqual(1);
+
+    // Invalid code shows Compilation Error and compiler output
+    fireEvent.change(editor, { target: { value: "INVALID(" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    await waitFor(() => expect(screen.getByText(/SyntaxError: invalid syntax/i)).toBeInTheDocument(), { timeout: 3000 });
+    expect(screen.getByText(/Compilation Error/i)).toBeInTheDocument();
+  });
+
+  it("recovers from transient /api/ready failure when user clicks Re-check", async () => {
+    let readyCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url) => {
+        const u = String(url);
+        if (u.includes("/api/auth/me")) {
+          return jsonResp({
+            authenticated: true,
+            csrf_token: "csrf-1",
+            user: { id: "u1", username: "student1", role: "student", display_name: "Student 1" },
+          });
+        }
+        if (u.includes("/api/ready")) {
+          readyCalls += 1;
+          if (readyCalls <= 2) {
+            return Promise.reject(new Error("cold start"));
+          }
+          return jsonResp({ status: "ready", runner_configured: true, runner_provider: "onlinecompiler" });
+        }
+        if (u.includes(`/api/problems/${SAMPLE_PROBLEM.id}`)) {
+          return jsonResp({ problem: SAMPLE_PROBLEM });
+        }
+        if (u.includes("/api/drafts")) {
+          return jsonResp({ draft: { source: "", revision: 0 } });
+        }
+        return jsonResp({});
+      })
+    );
+
+    renderWorkspace();
+    const recheckBtn = await screen.findByRole("button", { name: /Re-check/i });
+    expect(screen.getByRole("button", { name: /^Run$/i })).toBeDisabled();
+
+    fireEvent.click(recheckBtn);
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Run$/i })).not.toBeDisabled());
+    expect(screen.queryByRole("button", { name: /Re-check/i })).not.toBeInTheDocument();
+  });
+});

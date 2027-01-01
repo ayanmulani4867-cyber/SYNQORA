@@ -30,6 +30,27 @@ def create_redis_client(redis_url: str, timeout_ms: int = 1500) -> redis.Redis:
     )
 
 
+def create_worker_redis_client(
+    redis_url: str,
+    block_ms: int = 1000,
+    connect_timeout_ms: int = 5000,
+) -> redis.Redis:
+    """Create a dedicated Redis client for blocking XREADGROUP loops.
+
+    Ensures socket_timeout always exceeds WORKER_BLOCK_MS so idle blocking reads
+    (e.g. 15s on Upstash Free Tier) never crash-loop with TimeoutError.
+    """
+    connect_s = max(2.0, connect_timeout_ms / 1000.0)
+    read_s = max(10.0, (float(block_ms) / 1000.0) + 10.0)
+    return redis.Redis.from_url(
+        redis_url,
+        decode_responses=True,
+        socket_connect_timeout=connect_s,
+        socket_timeout=read_s,
+        socket_keepalive=True,
+    )
+
+
 def get_db() -> Database:
     return current_app.extensions["mongo_db"]
 

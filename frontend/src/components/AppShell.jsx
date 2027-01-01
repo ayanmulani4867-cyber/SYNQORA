@@ -61,7 +61,7 @@ function getNavItems(user) {
 }
 
 export default function AppShell({ children, onOpenJoinTest }) {
-  const { user, logout, runnerConfigured, sessionMode } = useAuth();
+  const { user, logout, runnerConfigured, readyChecked, sessionMode } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -148,10 +148,10 @@ export default function AppShell({ children, onOpenJoinTest }) {
       text: "Your faculty account is pending admin approval before teaching features unlock.",
     });
   }
-  if (!runnerConfigured) {
+  if (readyChecked && !runnerConfigured) {
     notifications.push({
       id: "runner-off",
-      text: "Code execution runner is not configured yet (RUNNER_URL unset). Draft saving works normally.",
+      text: "Code execution runner is not configured yet (ONLINECOMPILER_API_KEY or RUNNER_URL unset). Draft saving works normally.",
     });
   }
 

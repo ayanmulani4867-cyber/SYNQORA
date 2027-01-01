@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
-from backend.services.runner_adapter import RunnerAdapter, RunnerLanguageError, RunnerUnavailableError
+from backend.services.runner_adapter import (
+    RunnerAdapter,
+    RunnerLanguageError,
+    RunnerPermanentError,
+    RunnerUnavailableError,
+)
 
 
 def normalize_output(text: str, checker_mode: str = "exact") -> str:
@@ -32,6 +37,7 @@ def grade_against_cases(
     time_limit_ms: int,
     memory_limit_mb: int,
     checker_mode: str = "exact",
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     """Execute code per hidden case via the isolated runner and compare in Python.
 
@@ -48,6 +54,7 @@ def grade_against_cases(
             "case_outcomes": [],
             "error_summary": "No hidden test cases configured for this question version.",
             "infra_error": True,
+            "permanent_error": True,
         }
 
     outcomes: list[dict[str, Any]] = []
@@ -55,8 +62,11 @@ def grade_against_cases(
     overall_verdict = "accepted"
     error_summary = ""
     infra_error = False
+    permanent_error = False
 
     for idx, case in enumerate(hidden_cases):
+        if on_progress is not None:
+            on_progress(idx, total)
         try:
             res = runner.execute(
                 language=language,
@@ -65,7 +75,14 @@ def grade_against_cases(
                 time_limit_ms=time_limit_ms,
                 memory_limit_mb=memory_limit_mb,
             )
-        except (RunnerUnavailableError, RunnerLanguageError) as exc:
+        except (RunnerPermanentError, RunnerLanguageError) as exc:
+            outcomes.append({"case_index": idx, "verdict": "infra_error", "runtime_ms": None, "memory_kb": None})
+            infra_error = True
+            permanent_error = True
+            overall_verdict = "infra_error"
+            error_summary = str(exc)
+            break
+        except RunnerUnavailableError as exc:
             outcomes.append({"case_index": idx, "verdict": "infra_error", "runtime_ms": None, "memory_kb": None})
             infra_error = True
             overall_verdict = "infra_error"
@@ -77,7 +94,7 @@ def grade_against_cases(
             # Compile error applies uniformly; safe to show sanitized compiler text (no hidden I/O).
             outcomes.append({"case_index": idx, "verdict": "compile_error", "runtime_ms": res.get("runtime_ms"), "memory_kb": res.get("memory_kb")})
             overall_verdict = "compile_error"
-            error_summary = res.get("compile_output") or "Compilation failed."
+            error_summary = res.get("compile_output") or res.get("message") or "Compilation failed."
             break
         elif outcome == "timeout":
             case_verdict = "timeout"
@@ -85,15 +102,15 @@ def grade_against_cases(
             case_verdict = "memory_limit"
         elif outcome == "runtime_error":
             case_verdict = "runtime_error"
-        elif outcome == "infra_error":
-            case_verdict = "infra_error"
-            infra_error = True
-        else:
+        elif outcome in {"ok", "completed"}:
             if compare_output(res.get("stdout", ""), case.get("expected_output", ""), checker_mode):
                 case_verdict = "accepted"
                 passed += 1
             else:
                 case_verdict = "wrong_answer"
+        else:
+            case_verdict = "infra_error"
+            infra_error = True
 
         outcomes.append(
             {
@@ -108,7 +125,7 @@ def grade_against_cases(
             overall_verdict = case_verdict
         if case_verdict == "infra_error":
             overall_verdict = "infra_error"
-            error_summary = "Execution service encountered an internal error."
+            error_summary = res.get("message") or "Execution service encountered an internal error."
             break
 
     return {
@@ -118,4 +135,5 @@ def grade_against_cases(
         "case_outcomes": outcomes,
         "error_summary": error_summary,
         "infra_error": infra_error,
+        "permanent_error": permanent_error,
     }

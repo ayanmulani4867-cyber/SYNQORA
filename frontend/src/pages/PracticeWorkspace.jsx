@@ -1,9 +1,31 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { AlertCircle, ArrowLeft, Check, CheckCircle2, Copy, Play, RotateCcw, Save, Send } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Copy,
+  Loader2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Send,
+  XCircle,
+} from "lucide-react";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
-import { ConfirmModal, InlineCodeText, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
+import {
+  ConfirmModal,
+  formatRunOutcome,
+  formatVerdict,
+  InlineCodeText,
+  normalizeSampleOutput,
+  SkeletonRows,
+  useToast,
+  verdictBadgeClass,
+} from "../components/UiHelpers.jsx";
 
 const MonacoEditor = lazy(() => import("@monaco-editor/react"));
 
@@ -21,9 +43,34 @@ const MONACO_LANG_MAP = {
   java: "java",
 };
 
+const RUN_POLL_DEADLINE_MS = 60_000;
+const SUBMISSION_POLL_DEADLINE_MS = 90_000;
+
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export default function PracticeWorkspace() {
   const { id } = useParams();
-  const { user, runnerConfigured } = useAuth();
+  const { user, runnerConfigured, readyChecked, refreshReady } = useAuth();
   const toast = useToast();
   const [problem, setProblem] = useState(null);
   const [language, setLanguage] = useState("python");
@@ -34,9 +81,13 @@ export default function PracticeWorkspace() {
   const [stdin, setStdin] = useState("");
   const [consoleOut, setConsoleOut] = useState(null);
   const [subResult, setSubResult] = useState(null);
+  const [lastRunStdin, setLastRunStdin] = useState("");
+  const [lastJob, setLastJob] = useState(null); // { kind: "run"|"submit", id }
+  const [checkingRunner, setCheckingRunner] = useState(false);
   const [usePlainEditor, setUsePlainEditor] = useState(false);
   const [splitPct, setSplitPct] = useState(44);
   const [busyAction, setBusyAction] = useState("");
+  const [statusNote, setStatusNote] = useState("");
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState(-1);
   const [error, setError] = useState("");
@@ -46,12 +97,51 @@ export default function PracticeWorkspace() {
   const revRef = useRef(0);
   const sourceRef = useRef("");
   const ctxRef = useRef({ id, language });
+  const busyRef = useRef(false);
+  const pollAbortRef = useRef(null);
+  const actionSeqRef = useRef(0);
+  const handleRunRef = useRef(null);
+
   revRef.current = revision;
   sourceRef.current = source;
   ctxRef.current = { id, language };
 
+  const cancelActivePoll = useCallback(() => {
+    actionSeqRef.current += 1;
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+    busyRef.current = false;
+  }, []);
+
+  // Cancel any in-flight poll on unmount.
+  useEffect(() => () => cancelActivePoll(), [cancelActivePoll]);
+
+  // Re-check runner readiness when entering workspace if not yet confirmed configured.
+  const recheckRunner = useCallback(async () => {
+    setCheckingRunner(true);
+    try {
+      await refreshReady?.();
+    } finally {
+      setCheckingRunner(false);
+    }
+  }, [refreshReady]);
+
+  useEffect(() => {
+    if (!runnerConfigured) {
+      refreshReady?.();
+    }
+  }, [id, runnerConfigured, refreshReady]);
+
   // Load problem metadata (public fields only — never hidden tests).
   useEffect(() => {
+    cancelActivePoll();
+    setConsoleOut(null);
+    setSubResult(null);
+    setLastJob(null);
+    setBusyAction("");
+    setStatusNote("");
     let active = true;
     async function loadProb() {
       setLoading(true);
@@ -61,12 +151,10 @@ export default function PracticeWorkspace() {
         if (!active) return;
         const p = res.problem;
         setProblem(p);
-        if (p.allowed_languages?.length && !p.allowed_languages.includes(language)) {
+        if (p.allowed_languages?.length && !p.allowed_languages.includes(ctxRef.current.language)) {
           setLanguage(p.allowed_languages[0]);
         }
-        if (p.sample_cases?.[0]?.input) {
-          setStdin(p.sample_cases[0].input);
-        }
+        setStdin(p.sample_cases?.[0]?.input ?? "");
       } catch (err) {
         if (active) setError(err.message);
       } finally {
@@ -77,7 +165,7 @@ export default function PracticeWorkspace() {
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, cancelActivePoll]);
 
   // Cancel any pending debounced save immediately on problem/language switch so drafts never cross-contaminate.
   useEffect(() => {
@@ -144,7 +232,7 @@ export default function PracticeWorkspace() {
     [user]
   );
 
-  // Ctrl+S / Cmd+S immediate draft save shortcut
+  // Ctrl+S / Cmd+S immediate draft save; Ctrl+Enter / Cmd+Enter runs code
   useEffect(() => {
     function onKeyDown(e) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
@@ -157,6 +245,9 @@ export default function PracticeWorkspace() {
           persistDraft(sourceRef.current, revRef.current, ctxRef.current.id, ctxRef.current.language);
           toast.info("Saving draft…", 1800);
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        handleRunRef.current?.();
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -208,82 +299,217 @@ export default function PracticeWorkspace() {
     }
   }
 
-  async function pollRun(runId) {
-    for (let i = 0; i < 20; i += 1) {
-      await new Promise((r) => setTimeout(r, 700));
-      const data = await apiRequest(`/api/runs/${runId}`);
-      if (["completed", "failed"].includes(data.run.status)) {
-        setConsoleOut(data.run);
+  async function pollRun(runId, seq, signal) {
+    const start = Date.now();
+    let delay = 450;
+    while (Date.now() - start < RUN_POLL_DEADLINE_MS) {
+      await sleepAbortable(delay, signal);
+      const data = await apiRequest(`/api/runs/${runId}`, { signal });
+      if (seq !== actionSeqRef.current) return;
+      const run = data.run;
+      if (run.status === "running") {
+        setStatusNote("Compiling & executing code…");
+      } else if (run.status === "queued") {
+        setStatusNote(run.message || "Waiting for execution runner…");
+      }
+      if (["completed", "failed"].includes(run.status)) {
+        setConsoleOut(run);
+        setLastJob(null);
+        setStatusNote("");
         return;
       }
+      delay = Math.min(1200, Math.round(delay * 1.25));
     }
-    setConsoleOut({ outcome: "timeout", message: "Run is still processing. Check back shortly." });
+    if (seq === actionSeqRef.current) {
+      setConsoleOut({
+        status: "pending",
+        outcome: "timeout",
+        message: "Execution is taking longer than expected. Click Check Status to fetch the latest result.",
+      });
+      setLastJob({ kind: "run", id: runId });
+      setStatusNote("");
+    }
   }
 
   async function handleRun() {
+    if (busyRef.current) return;
     if (!user) {
       toast.warning("Sign in to run or submit code.");
       return;
     }
-    if (!source.trim()) {
+    const currentSource = sourceRef.current;
+    if (!currentSource.trim()) {
       toast.warning("Write a program before running.");
       return;
     }
+    cancelActivePoll();
+    const seq = actionSeqRef.current;
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+    busyRef.current = true;
+    const runStdin = stdin;
+
     setBusyAction("run");
+    setStatusNote("Submitting code to isolated runner…");
     setError("");
     setConsoleOut(null);
     setSubResult(null);
+    setLastJob(null);
+    setLastRunStdin(runStdin);
     try {
       const res = await apiRequest("/api/runs", {
         method: "POST",
-        body: { problem_id: id, language, source, stdin },
+        body: { problem_id: id, language, source: currentSource, stdin: runStdin },
+        signal: controller.signal,
       });
-      await pollRun(res.job_id);
+      if (seq !== actionSeqRef.current) return;
+      const runId = res.job_id || res.run?.id;
+      setLastJob({ kind: "run", id: runId });
+      if (res.run && ["completed", "failed"].includes(res.run.status)) {
+        setConsoleOut(res.run);
+        setLastJob(null);
+        setStatusNote("");
+      } else {
+        await pollRun(runId, seq, controller.signal);
+      }
     } catch (err) {
+      if (err.name === "AbortError" || seq !== actionSeqRef.current) return;
+      if (err.code === "runner_unavailable") {
+        refreshReady?.();
+      }
       setError(err.message);
+      setConsoleOut({
+        status: "failed",
+        outcome: "infra_error",
+        message: err.message,
+      });
       toast.error(err.message);
     } finally {
-      setBusyAction("");
-    }
-  }
-
-  async function pollSubmission(subId) {
-    for (let i = 0; i < 25; i += 1) {
-      await new Promise((r) => setTimeout(r, 800));
-      const data = await apiRequest(`/api/submissions/${subId}`);
-      if (["graded", "infra_error", "failed"].includes(data.submission.status)) {
-        setSubResult(data.submission);
-        return;
+      if (seq === actionSeqRef.current) {
+        busyRef.current = false;
+        pollAbortRef.current = null;
+        setBusyAction("");
+        setStatusNote("");
       }
     }
   }
 
+  handleRunRef.current = handleRun;
+
+  async function pollSubmission(subId, seq, signal) {
+    const start = Date.now();
+    let delay = 550;
+    while (Date.now() - start < SUBMISSION_POLL_DEADLINE_MS) {
+      await sleepAbortable(delay, signal);
+      const data = await apiRequest(`/api/submissions/${subId}`, { signal });
+      if (seq !== actionSeqRef.current) return;
+      const sub = data.submission;
+      setSubResult(sub);
+      if (sub.status === "grading") {
+        setStatusNote("Grading against hidden test cases…");
+      } else if (sub.status === "queued") {
+        setStatusNote("Queued for grading…");
+      }
+      if (["graded", "infra_error", "failed"].includes(sub.status)) {
+        setLastJob(null);
+        setStatusNote("");
+        if (sub.verdict === "accepted") {
+          toast.success(`Accepted! Passed ${sub.passed_count} / ${sub.total_count} test cases.`);
+        } else if (sub.verdict === "compile_error") {
+          toast.error("Compilation error. Check compiler output below.");
+        }
+        return;
+      }
+      delay = Math.min(1500, Math.round(delay * 1.2));
+    }
+    if (seq === actionSeqRef.current) {
+      setLastJob({ kind: "submit", id: subId });
+      setStatusNote("Grading is still running on the server. Click Check Status to refresh.");
+    }
+  }
+
   async function handleSubmit() {
+    if (busyRef.current) return;
     if (!user) {
       toast.warning("Sign in to submit code for grading.");
       return;
     }
-    if (!source.trim()) {
+    const currentSource = sourceRef.current;
+    if (!currentSource.trim()) {
       toast.warning("Write a program before submitting.");
       return;
     }
+    cancelActivePoll();
+    const seq = actionSeqRef.current;
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+    busyRef.current = true;
+
     setBusyAction("submit");
+    setStatusNote("Creating submission…");
     setError("");
     setConsoleOut(null);
     setSubResult(null);
+    setLastJob(null);
     const reqId = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random()}`;
     try {
       const res = await apiRequest("/api/submissions", {
         method: "POST",
-        body: { problem_id: id, language, source, client_request_id: reqId },
+        body: { problem_id: id, language, source: currentSource, client_request_id: reqId },
+        signal: controller.signal,
       });
-      setSubResult(res.submission);
-      await pollSubmission(res.submission.id);
+      if (seq !== actionSeqRef.current) return;
+      const sub = res.submission;
+      setSubResult(sub);
+      setLastJob({ kind: "submit", id: sub.id });
+      if (["graded", "infra_error", "failed"].includes(sub.status)) {
+        setLastJob(null);
+        setStatusNote("");
+      } else {
+        setStatusNote("Queued for grading…");
+        await pollSubmission(sub.id, seq, controller.signal);
+      }
     } catch (err) {
+      if (err.name === "AbortError" || seq !== actionSeqRef.current) return;
+      if (err.code === "runner_unavailable") {
+        refreshReady?.();
+      }
       setError(err.message);
       toast.error(err.message);
     } finally {
-      setBusyAction("");
+      if (seq === actionSeqRef.current) {
+        busyRef.current = false;
+        pollAbortRef.current = null;
+        setBusyAction("");
+      }
+    }
+  }
+
+  async function handleCheckPendingStatus() {
+    if (!lastJob || busyRef.current) return;
+    cancelActivePoll();
+    const seq = actionSeqRef.current;
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+    busyRef.current = true;
+    setBusyAction(lastJob.kind === "run" ? "run" : "submit");
+    setStatusNote("Checking latest status…");
+    try {
+      if (lastJob.kind === "run") {
+        await pollRun(lastJob.id, seq, controller.signal);
+      } else {
+        await pollSubmission(lastJob.id, seq, controller.signal);
+      }
+    } catch (err) {
+      if (err.name !== "AbortError" && seq === actionSeqRef.current) {
+        setError(err.message);
+      }
+    } finally {
+      if (seq === actionSeqRef.current) {
+        busyRef.current = false;
+        pollAbortRef.current = null;
+        setBusyAction("");
+      }
     }
   }
 
@@ -304,6 +530,25 @@ export default function PracticeWorkspace() {
   }
 
   const lineCount = source ? source.split("\n").length : 0;
+  const matchedSampleIdx =
+    consoleOut && ["ok", "completed"].includes(consoleOut.outcome) && problem?.sample_cases?.length
+      ? problem.sample_cases.findIndex(
+          (c) => String(c.input ?? "").replace(/\r\n/g, "\n").trim() === String(lastRunStdin ?? "").replace(/\r\n/g, "\n").trim()
+        )
+      : -1;
+  const matchedSamplePass =
+    matchedSampleIdx >= 0
+      ? normalizeSampleOutput(consoleOut.stdout, problem.checker_mode) ===
+        normalizeSampleOutput(problem.sample_cases[matchedSampleIdx].output, problem.checker_mode)
+      : null;
+
+  const submissionScorePct = subResult
+    ? typeof subResult.score_percent === "number"
+      ? subResult.score_percent
+      : subResult.total_count > 0
+        ? Math.round((subResult.passed_count / subResult.total_count) * 1000) / 10
+        : 0
+    : 0;
 
   if (loading) {
     return (
@@ -323,6 +568,8 @@ export default function PracticeWorkspace() {
       </div>
     );
   }
+
+  const runBlocked = readyChecked && !runnerConfigured;
 
   return (
     <div className="cz-workspace">
@@ -356,32 +603,56 @@ export default function PracticeWorkspace() {
           <button
             type="button"
             className="cz-btn cz-btn-secondary cz-btn-sm"
-            disabled={!runnerConfigured || Boolean(busyAction)}
+            disabled={runBlocked || !readyChecked || Boolean(busyAction)}
             onClick={handleRun}
-            title={runnerConfigured ? "Run with custom input" : "Isolated runner not configured yet"}
+            title={
+              !readyChecked
+                ? "Checking execution runner status…"
+                : runBlocked
+                  ? "Isolated runner not configured yet"
+                  : "Run with custom input (Ctrl+Enter)"
+            }
           >
-            <Play size={14} /> {busyAction === "run" ? "Running…" : "Run"}
+            {busyAction === "run" ? <Loader2 size={14} className="cz-spin" /> : <Play size={14} />}
+            {busyAction === "run" ? "Running…" : "Run"}
           </button>
           <button
             type="button"
             className="cz-btn cz-btn-primary cz-btn-sm"
-            disabled={!runnerConfigured || Boolean(busyAction)}
+            disabled={runBlocked || !readyChecked || Boolean(busyAction)}
             onClick={handleSubmit}
-            title={runnerConfigured ? "Grade against hidden test cases" : "Isolated runner not configured yet"}
+            title={
+              !readyChecked
+                ? "Checking execution runner status…"
+                : runBlocked
+                  ? "Isolated runner not configured yet"
+                  : "Grade against hidden test cases"
+            }
           >
-            <Send size={14} /> {busyAction === "submit" ? "Submitting…" : "Submit"}
+            {busyAction === "submit" ? <Loader2 size={14} className="cz-spin" /> : <Send size={14} />}
+            {busyAction === "submit" ? "Submitting…" : "Submit"}
           </button>
         </div>
       </header>
 
       <div className="cz-ws-body">
         <section className="cz-ws-left" style={{ width: `${splitPct}%` }} aria-label="Problem statement">
-          {!runnerConfigured && (
-            <div className="cz-alert cz-alert-warning" style={{ marginBottom: 14 }}>
-              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-              <div>
-                Execution is currently unavailable because no isolated runner endpoint (<code>RUNNER_URL</code>) is configured. Draft saving still works normally.
+          {runBlocked && (
+            <div className="cz-alert cz-alert-warning" style={{ marginBottom: 14, justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, flex: "1 1 200px" }}>
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  Execution is currently unavailable because no isolated runner credential (<code>ONLINECOMPILER_API_KEY</code> or <code>RUNNER_URL</code>) is configured. Draft saving still works normally.
+                </div>
               </div>
+              <button
+                type="button"
+                className="cz-btn cz-btn-secondary cz-btn-sm"
+                disabled={checkingRunner}
+                onClick={recheckRunner}
+              >
+                <RefreshCw size={13} className={checkingRunner ? "cz-spin" : ""} /> Re-check
+              </button>
             </div>
           )}
           {error && <div className="cz-alert cz-alert-error" role="alert" style={{ marginBottom: 14 }}>{error}</div>}
@@ -419,16 +690,29 @@ export default function PracticeWorkspace() {
           <h2 style={{ fontSize: "0.92rem", fontWeight: 700, marginTop: 18 }}>Examples</h2>
           {(problem.sample_cases || []).map((c, idx) => (
             <div key={idx} style={{ marginTop: 10 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 <strong style={{ fontSize: "0.82rem" }}>Sample {idx + 1}</strong>
-                <button
-                  type="button"
-                  className="cz-btn cz-btn-secondary cz-btn-sm"
-                  style={{ padding: "3px 8px", fontSize: "0.75rem" }}
-                  onClick={() => copySample(c.input, idx)}
-                >
-                  {copiedIdx === idx ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy input</>}
-                </button>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="cz-btn cz-btn-soft cz-btn-sm"
+                    style={{ padding: "3px 8px", fontSize: "0.75rem" }}
+                    onClick={() => {
+                      setStdin(c.input ?? "");
+                      toast.info(`Loaded Sample ${idx + 1} into custom input.`, 1600);
+                    }}
+                  >
+                    Use Input
+                  </button>
+                  <button
+                    type="button"
+                    className="cz-btn cz-btn-secondary cz-btn-sm"
+                    style={{ padding: "3px 8px", fontSize: "0.75rem" }}
+                    onClick={() => copySample(c.input, idx)}
+                  >
+                    {copiedIdx === idx ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy input</>}
+                  </button>
+                </div>
               </div>
               <div className="cz-sample-box">
                 <div><strong>Input:</strong>{"\n"}{c.input}</div>
@@ -461,6 +745,7 @@ export default function PracticeWorkspace() {
                 className="cz-select"
                 style={{ width: 140, padding: "5px 10px" }}
                 value={language}
+                disabled={Boolean(busyAction)}
                 onChange={(e) => setLanguage(e.target.value)}
               >
                 {(problem.allowed_languages || ["python", "c", "cpp", "java"]).map((l) => (
@@ -479,7 +764,12 @@ export default function PracticeWorkspace() {
                 {source.length} chars · {lineCount} {lineCount === 1 ? "line" : "lines"}
               </span>
             </div>
-            <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => setClearModalOpen(true)}>
+            <button
+              type="button"
+              className="cz-btn cz-btn-secondary cz-btn-sm"
+              disabled={Boolean(busyAction)}
+              onClick={() => setClearModalOpen(true)}
+            >
               <RotateCcw size={13} /> Clear Draft
             </button>
           </div>
@@ -547,37 +837,135 @@ export default function PracticeWorkspace() {
             </div>
 
             <div className="cz-field" aria-live="polite">
-              <label>Output / Submission Result</label>
-              <div className="cz-sample-box" style={{ marginTop: 0, minHeight: 112 }}>
-                {!consoleOut && !subResult && (
-                  <span style={{ color: "var(--cz-text-muted)" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <label>Output / Submission Result</label>
+                {lastJob && !busyAction && (
+                  <button
+                    type="button"
+                    className="cz-btn cz-btn-secondary cz-btn-sm"
+                    style={{ padding: "2px 8px", fontSize: "0.75rem" }}
+                    onClick={handleCheckPendingStatus}
+                  >
+                    <RefreshCw size={12} /> Check Status
+                  </button>
+                )}
+              </div>
+              <div className="cz-sample-box cz-console-output">
+                {busyAction && !consoleOut && (!subResult || ["queued", "grading"].includes(subResult.status)) && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--cz-primary)", fontFamily: "var(--cz-font-sans)", fontWeight: 500 }}>
+                    <Loader2 size={16} className="cz-spin" />
+                    <span>{statusNote || (busyAction === "run" ? "Executing code…" : "Grading against hidden test cases…")}</span>
+                  </div>
+                )}
+
+                {!busyAction && !consoleOut && !subResult && (
+                  <span style={{ color: "var(--cz-text-muted)", fontFamily: "var(--cz-font-sans)" }}>
                     Run executes against custom input. Submit grades against hidden test cases.
                   </span>
                 )}
+
                 {consoleOut && (
-                  <>
-                    <div><strong>Outcome:</strong> {consoleOut.outcome} {consoleOut.runtime_ms != null ? `(${consoleOut.runtime_ms} ms)` : ""} {consoleOut.memory_kb != null ? `(${consoleOut.memory_kb} KB)` : ""}</div>
-                    {consoleOut.compile_output && <div style={{ color: "var(--cz-danger)", marginTop: 6 }}>{consoleOut.compile_output}</div>}
-                    {consoleOut.stdout && <div style={{ marginTop: 6 }}><strong>stdout:</strong>{"\n"}{consoleOut.stdout}</div>}
-                    {consoleOut.stderr && <div style={{ color: "var(--cz-danger)", marginTop: 6 }}>{consoleOut.stderr}</div>}
-                    {consoleOut.message && <div style={{ marginTop: 6 }}>{consoleOut.message}</div>}
-                  </>
-                )}
-                {subResult && (
-                  <div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      {subResult.verdict === "accepted" && <CheckCircle2 size={15} color="#16a34a" />}
-                      <strong>Verdict: {subResult.verdict || subResult.status}</strong>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div className="cz-verdict-row">
+                      <span className={`cz-badge ${verdictBadgeClass(consoleOut.outcome)}`}>
+                        {formatRunOutcome(consoleOut.outcome)}
+                      </span>
+                      {consoleOut.runtime_ms != null && (
+                        <span style={{ fontSize: "0.76rem", color: "var(--cz-text-muted)" }}>{consoleOut.runtime_ms} ms</span>
+                      )}
+                      {consoleOut.memory_kb != null && (
+                        <span style={{ fontSize: "0.76rem", color: "var(--cz-text-muted)" }}>{consoleOut.memory_kb} KB</span>
+                      )}
+                      {matchedSampleIdx >= 0 && (
+                        <span className={`cz-badge ${matchedSamplePass ? "cz-badge-success" : "cz-badge-danger"}`}>
+                          {matchedSamplePass ? (
+                            <><CheckCircle2 size={12} /> Matches Sample {matchedSampleIdx + 1}</>
+                          ) : (
+                            <><XCircle size={12} /> Differs from Sample {matchedSampleIdx + 1}</>
+                          )}
+                        </span>
+                      )}
                     </div>
-                    <div style={{ marginTop: 4 }}>
-                      Hidden cases passed: {subResult.passed_count} / {subResult.total_count}
-                    </div>
-                    {subResult.compile_error_summary && (
-                      <div style={{ color: "var(--cz-danger)", marginTop: 6 }}>{subResult.compile_error_summary}</div>
+
+                    {consoleOut.compile_output && (
+                      <div>
+                        <strong style={{ fontSize: "0.78rem", color: "var(--cz-danger)" }}>Compiler Output:</strong>
+                        <pre className="cz-console-pre error">{consoleOut.compile_output}</pre>
+                      </div>
                     )}
+
+                    {consoleOut.stdout ? (
+                      <div>
+                        <strong style={{ fontSize: "0.78rem" }}>Output (stdout):</strong>
+                        <pre className="cz-console-pre">{consoleOut.stdout}</pre>
+                      </div>
+                    ) : (
+                      ["ok", "completed"].includes(consoleOut.outcome) && (
+                        <div style={{ fontSize: "0.8rem", color: "var(--cz-text-muted)", fontFamily: "var(--cz-font-sans)" }}>
+                          (no output)
+                        </div>
+                      )
+                    )}
+
+                    {consoleOut.stderr && (
+                      <div>
+                        <strong style={{ fontSize: "0.78rem", color: "var(--cz-danger)" }}>Stderr:</strong>
+                        <pre className="cz-console-pre error">{consoleOut.stderr}</pre>
+                      </div>
+                    )}
+
+                    {consoleOut.message && (
+                      <div style={{ fontSize: "0.82rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-text-secondary)" }}>
+                        {consoleOut.message}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {subResult && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div className="cz-verdict-row">
+                      {subResult.verdict === "accepted" && <CheckCircle2 size={16} color="#16a34a" />}
+                      {["queued", "grading"].includes(subResult.status) && busyAction === "submit" && (
+                        <Loader2 size={15} className="cz-spin" color="#0055ff" />
+                      )}
+                      <span className={`cz-badge ${verdictBadgeClass(subResult.verdict || subResult.status)}`}>
+                        {formatVerdict(subResult.verdict, subResult.status)}
+                      </span>
+                      {!["queued", "grading"].includes(subResult.status) && (
+                        <strong style={{ fontSize: "0.84rem", fontFamily: "var(--cz-font-sans)" }}>
+                          Score: {submissionScorePct}% ({subResult.passed_count} / {subResult.total_count} passed)
+                        </strong>
+                      )}
+                    </div>
+
+                    {["queued", "grading"].includes(subResult.status) && (
+                      <div style={{ fontSize: "0.82rem", color: "var(--cz-text-muted)", fontFamily: "var(--cz-font-sans)" }}>
+                        {statusNote || `Executing against ${subResult.total_count || "hidden"} test case(s)…`}
+                      </div>
+                    )}
+
+                    {!["queued", "grading"].includes(subResult.status) && subResult.case_outcomes?.length > 0 && (
+                      <div className="cz-case-grid" aria-label="Test case outcomes">
+                        {subResult.case_outcomes.map((c) => (
+                          <span key={c.case_index} className={`cz-case-pill ${c.verdict}`}>
+                            #{c.case_index + 1}: {formatVerdict(c.verdict)}
+                            {c.runtime_ms != null ? ` · ${c.runtime_ms}ms` : ""}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {subResult.compile_error_summary && (
+                      <div>
+                        <strong style={{ fontSize: "0.78rem", color: "var(--cz-danger)" }}>Compiler Output:</strong>
+                        <pre className="cz-console-pre error">{subResult.compile_error_summary}</pre>
+                      </div>
+                    )}
+
                     {subResult.infra_error && (
-                      <div style={{ color: "var(--cz-warning)", marginTop: 6 }}>
-                        Infrastructure fault occurred — not counted as wrong answer.
+                      <div style={{ fontSize: "0.82rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-warning)" }}>
+                        {subResult.error_summary || "Infrastructure fault occurred — not counted as wrong answer."}
                       </div>
                     )}
                   </div>

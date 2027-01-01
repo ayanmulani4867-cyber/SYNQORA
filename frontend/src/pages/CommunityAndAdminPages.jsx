@@ -4,7 +4,14 @@ import { RefreshCw, Trash2 } from "lucide-react";
 import { apiRequest, formatDateTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import ProgressRing from "../components/ProgressRing.jsx";
-import { ConfirmModal, SkeletonKpis, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
+import {
+  ConfirmModal,
+  formatVerdict,
+  SkeletonKpis,
+  SkeletonRows,
+  useToast,
+  verdictBadgeClass,
+} from "../components/UiHelpers.jsx";
 
 export function LeaderboardPage() {
   const { user } = useAuth();
@@ -232,25 +239,35 @@ export function SubmissionsPage() {
         ) : (
           <div className="cz-table-wrap">
             <table className="cz-table">
-              <thead><tr><th>Problem</th><th>Language</th><th>Verdict</th><th>Passed</th><th>Received</th></tr></thead>
+              <thead><tr><th>Problem</th><th>Language</th><th>Verdict</th><th>Score</th><th>Passed</th><th>Received</th></tr></thead>
               <tbody>
-                {items.map((s) => (
-                  <tr key={s.id}>
-                    <td>
-                      <Link to={`/practice/${s.problem_id}`}>
-                        <strong>{s.problem_title || "Problem"}</strong>
-                      </Link>
-                    </td>
-                    <td>{s.language.toUpperCase()}</td>
-                    <td>
-                      <span className={`cz-badge ${s.verdict === "accepted" ? "cz-badge-success" : s.verdict === "wrong_answer" || s.verdict === "compile_error" ? "cz-badge-danger" : "cz-badge-warning"}`}>
-                        {s.verdict || s.status}
-                      </span>
-                    </td>
-                    <td>{s.passed_count} / {s.total_count}</td>
-                    <td>{formatDateTime(s.received_at)}</td>
-                  </tr>
-                ))}
+                {items.map((s) => {
+                  const isPending = s.status === "queued" || s.status === "grading";
+                  const pct =
+                    typeof s.score_percent === "number"
+                      ? s.score_percent
+                      : s.total_count > 0
+                        ? Math.round((s.passed_count / s.total_count) * 1000) / 10
+                        : 0;
+                  return (
+                    <tr key={s.id}>
+                      <td>
+                        <Link to={`/practice/${s.problem_id}`}>
+                          <strong>{s.problem_title || "Problem"}</strong>
+                        </Link>
+                      </td>
+                      <td>{s.language.toUpperCase()}</td>
+                      <td>
+                        <span className={`cz-badge ${verdictBadgeClass(s.verdict || s.status)}`}>
+                          {formatVerdict(s.verdict, s.status)}
+                        </span>
+                      </td>
+                      <td>{isPending ? "—" : `${pct}%`}</td>
+                      <td>{s.passed_count} / {s.total_count}</td>
+                      <td>{formatDateTime(s.received_at)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

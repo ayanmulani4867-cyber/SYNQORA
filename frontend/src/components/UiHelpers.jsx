@@ -299,3 +299,57 @@ export function RoleGuard({ roles, requireApprovedFaculty = false, children }) {
 
   return children;
 }
+
+/* ── Shared Execution Outcome & Submission Verdict Formatters ── */
+const RUN_OUTCOME_LABELS = {
+  ok: "Executed Successfully",
+  completed: "Executed Successfully",
+  compile_error: "Compilation Error",
+  runtime_error: "Runtime Error",
+  timeout: "Time Limit Exceeded",
+  memory_limit: "Memory Limit Exceeded",
+  infra_error: "Execution Service Error",
+};
+
+const VERDICT_LABELS = {
+  accepted: "Accepted",
+  wrong_answer: "Wrong Answer",
+  compile_error: "Compilation Error",
+  runtime_error: "Runtime Error",
+  timeout: "Time Limit Exceeded",
+  memory_limit: "Memory Limit Exceeded",
+  infra_error: "Infrastructure Error",
+  queued: "Queued",
+  grading: "Grading…",
+  running: "Running…",
+  failed: "Infrastructure Error",
+};
+
+export function formatRunOutcome(outcome) {
+  const key = String(outcome || "").trim().toLowerCase();
+  return RUN_OUTCOME_LABELS[key] || (key ? key.replace(/_/g, " ") : "Unknown");
+}
+
+export function formatVerdict(verdict, status = "") {
+  const key = String(verdict || status || "").trim().toLowerCase();
+  return VERDICT_LABELS[key] || (key ? key.replace(/_/g, " ") : "Pending");
+}
+
+export function verdictBadgeClass(value) {
+  const key = String(value || "").trim().toLowerCase();
+  if (key === "accepted" || key === "ok" || key === "completed") return "cz-badge-success";
+  if (key === "wrong_answer" || key === "compile_error" || key === "runtime_error") return "cz-badge-danger";
+  if (key === "timeout" || key === "memory_limit" || key === "infra_error" || key === "failed") return "cz-badge-warning";
+  return "cz-badge-info";
+}
+
+export function normalizeSampleOutput(text, checkerMode = "exact") {
+  let normalized = String(text ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (normalized.endsWith("\n")) {
+    normalized = normalized.slice(0, -1);
+  }
+  if (checkerMode === "token") {
+    return normalized.trim().replace(/\s+/g, " ");
+  }
+  return normalized;
+}

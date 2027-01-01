@@ -2,25 +2,103 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 import uuid
+from datetime import timedelta
 from typing import Any
 
 from flask import current_app
 from pymongo.errors import DuplicateKeyError
 
-from backend.extensions import get_db, get_redis
+from backend.extensions import get_db, get_redis, redis_key
 from backend.security import check_rate_limit, iso_utc, parse_object_id, utcnow
 from backend.services.grading_service import grade_against_cases
 from backend.services.problem_service import SUPPORTED_LANGUAGES
-from backend.services.queue_service import claim_job_lease, enqueue_job, mark_job_done, mark_job_retry_or_fail
-from backend.services.runner_adapter import RunnerAdapter, RunnerLanguageError, RunnerUnavailableError, build_runner_from_config
+from backend.services.queue_service import (
+    claim_job_lease,
+    enqueue_job,
+    mark_job_done,
+    mark_job_retry_or_fail,
+    renew_job_lease,
+)
+from backend.services.runner_adapter import (
+    OnlineCompilerAdapter,
+    RunnerAdapter,
+    RunnerLanguageError,
+    RunnerPermanentError,
+    RunnerUnavailableError,
+    build_runner_from_config,
+)
+
+logger = logging.getLogger("synqora.execution")
+
+# Bounds in-process fallback threads (used only when no worker heartbeat is fresh or Redis publish failed).
+# Untrusted code is NEVER executed locally; fallback calls the exact same isolated HTTP runner API.
+_INLINE_FALLBACK_SEM = threading.BoundedSemaphore(4)
 
 
-def _get_runner() -> RunnerAdapter:
+def _get_runner() -> RunnerAdapter | OnlineCompilerAdapter:
     custom = current_app.extensions.get("runner_adapter")
     if custom is not None:
         return custom
     return build_runner_from_config(current_app.config)
+
+
+def is_worker_online(db, stale_seconds: int = 45) -> bool:
+    """Return True if at least one background worker heartbeated recently."""
+    try:
+        cutoff = utcnow() - timedelta(seconds=max(10, int(stale_seconds)))
+        return (
+            db.worker_heartbeats.count_documents(
+                {"status": "online", "last_seen_at": {"$gte": cutoff}},
+                limit=1,
+            )
+            > 0
+        )
+    except Exception:
+        return False
+
+
+def _maybe_dispatch_inline_fallback(db, job_key: str, enqueued_to_redis: bool) -> bool:
+    """Dispatch job via bounded remote-runner thread when no worker is alive or Redis publish failed.
+
+    Disabled in TESTING mode so queue/worker unit tests retain deterministic manual processing.
+    Atomic MongoDB job leasing prevents duplicate execution if a worker wakes up simultaneously.
+    """
+    if current_app.config.get("TESTING"):
+        return False
+    if not current_app.config.get("ALLOW_INLINE_RUNNER_FALLBACK", True):
+        return False
+    stale_s = int(current_app.config.get("WORKER_HEARTBEAT_STALE_SECONDS", 45))
+    if enqueued_to_redis and is_worker_online(db, stale_seconds=stale_s):
+        return False
+    if not _INLINE_FALLBACK_SEM.acquire(blocking=False):
+        logger.warning("Inline runner fallback saturated; job %s awaits worker pickup.", job_key)
+        return False
+
+    app_obj = current_app._get_current_object()
+    lease_s = int(current_app.config.get("WORKER_LEASE_SECONDS", 60))
+
+    def _run_fallback():
+        try:
+            with app_obj.app_context():
+                fallback_db = get_db()
+                worker_id = f"inline-fallback-{threading.get_ident()}"
+                process_grading_job(fallback_db, job_key, worker_id, lease_seconds=lease_s)
+        except Exception as exc:
+            logger.warning("Inline runner fallback failed for %s (%s)", job_key, exc.__class__.__name__)
+        finally:
+            _INLINE_FALLBACK_SEM.release()
+
+    logger.info(
+        "Dispatching %s via remote-runner inline fallback (redis_enqueued=%s).",
+        job_key,
+        enqueued_to_redis,
+    )
+    t = threading.Thread(target=_run_fallback, name=f"synqora-fallback-{job_key[:12]}", daemon=True)
+    t.start()
+    return True
 
 
 def serialize_run(doc: dict[str, Any]) -> dict[str, Any]:
@@ -43,6 +121,15 @@ def serialize_run(doc: dict[str, Any]) -> dict[str, Any]:
 
 def serialize_submission(doc: dict[str, Any], include_source: bool = True) -> dict[str, Any]:
     """Serialize submission strictly excluding hidden inputs/outputs/stdout/diagnostics."""
+    passed_count = int(doc.get("passed_count", 0))
+    total_count = int(doc.get("total_count", 0))
+    score_percent = round((passed_count / total_count) * 100.0, 1) if total_count > 0 else 0.0
+    verdict = doc.get("verdict")
+    safe_error = (
+        doc.get("error_summary", "")
+        if verdict in {"compile_error", "infra_error"}
+        else ""
+    )
     payload = {
         "id": str(doc["_id"]),
         "problem_id": str(doc["problem_id"]),
@@ -52,9 +139,10 @@ def serialize_submission(doc: dict[str, Any], include_source: bool = True) -> di
         "test_id": str(doc["test_id"]) if doc.get("test_id") else None,
         "language": doc["language"],
         "status": doc["status"],
-        "verdict": doc.get("verdict"),
-        "passed_count": int(doc.get("passed_count", 0)),
-        "total_count": int(doc.get("total_count", 0)),
+        "verdict": verdict,
+        "passed_count": passed_count,
+        "total_count": total_count,
+        "score_percent": score_percent,
         "case_outcomes": [
             {
                 "case_index": c["case_index"],
@@ -64,7 +152,8 @@ def serialize_submission(doc: dict[str, Any], include_source: bool = True) -> di
             }
             for c in doc.get("case_outcomes", [])
         ],
-        "compile_error_summary": doc.get("error_summary", "") if doc.get("verdict") == "compile_error" else "",
+        "compile_error_summary": doc.get("error_summary", "") if verdict == "compile_error" else "",
+        "error_summary": safe_error,
         "infra_error": bool(doc.get("infra_error", False)),
         "received_at": iso_utc(doc.get("received_at") or doc.get("created_at")),
         "graded_at": iso_utc(doc.get("graded_at")),
@@ -94,7 +183,8 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
         return {"error": "Unsupported language."}, 400
 
     source = payload.get("source")
-    stdin = str(payload.get("stdin") or "")
+    raw_stdin = payload.get("stdin")
+    stdin = "" if raw_stdin is None else str(raw_stdin)
     if not isinstance(source, str) or not source.strip():
         return {"error": "Source code cannot be empty."}, 400
 
@@ -117,6 +207,8 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
         is_owner = prob.get("owner_id") == user["_id"] or user.get("role") == "admin"
         if not is_public and not is_owner:
             return {"error": "Problem not found."}, 404
+        if language not in prob.get("allowed_languages", list(SUPPORTED_LANGUAGES)):
+            return {"error": f"Language '{language}' is not allowed for this problem."}, 400
         time_limit_ms = int(prob.get("time_limit_ms", 2000))
         memory_limit_mb = int(prob.get("memory_limit_mb", 128))
 
@@ -145,7 +237,7 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
     res = db.runs.insert_one(run_doc)
     run_doc["_id"] = res.inserted_id
 
-    enqueue_job(
+    job_doc = enqueue_job(
         db=db,
         redis_client=get_redis(),
         namespace=current_app.config["REDIS_NAMESPACE"],
@@ -155,6 +247,7 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
         ref_id=str(run_doc["_id"]),
         max_retries=int(current_app.config.get("WORKER_MAX_RETRIES", 3)),
     )
+    _maybe_dispatch_inline_fallback(db, job_key, bool(job_doc.get("enqueued_to_redis")))
     return {"run": serialize_run(run_doc), "job_id": str(run_doc["_id"])}, 202
 
 
@@ -257,7 +350,7 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
             return {"submission": serialize_submission(existing), "duplicate": True}, 200
         raise
 
-    enqueue_job(
+    job_doc = enqueue_job(
         db=db,
         redis_client=get_redis(),
         namespace=current_app.config["REDIS_NAMESPACE"],
@@ -267,6 +360,7 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
         ref_id=str(sub_doc["_id"]),
         max_retries=int(current_app.config.get("WORKER_MAX_RETRIES", 3)),
     )
+    _maybe_dispatch_inline_fallback(db, job_key, bool(job_doc.get("enqueued_to_redis")))
     return {"submission": serialize_submission(sub_doc), "job_id": str(sub_doc["_id"])}, 202
 
 
@@ -330,12 +424,26 @@ def list_user_submissions(
     return items
 
 
-def process_grading_job(db, job_key: str, worker_name: str, lease_seconds: int = 60, runner: RunnerAdapter | None = None) -> str:
+def _invalidate_leaderboard_cache() -> None:
+    try:
+        get_redis().delete(redis_key("cache", "public_leaderboard"))
+    except Exception:
+        pass
+
+
+def process_grading_job(
+    db,
+    job_key: str,
+    worker_name: str,
+    lease_seconds: int = 60,
+    runner: RunnerAdapter | OnlineCompilerAdapter | None = None,
+) -> str:
     """Claim and execute a queued practice run or hidden-case submission job."""
     job = claim_job_lease(db, job_key, worker_name, lease_seconds=lease_seconds)
     if not job:
         return "skipped"
 
+    owns_runner = runner is None
     if runner is None:
         runner = _get_runner()
 
@@ -343,41 +451,41 @@ def process_grading_job(db, job_key: str, worker_name: str, lease_seconds: int =
     ref_oid = parse_object_id(job["ref_id"])
     now = utcnow()
 
-    if kind == "practice_run":
-        run_doc = db.runs.find_one({"_id": ref_oid})
-        if not run_doc:
-            mark_job_done(db, job_key)
-            return "missing"
-        db.runs.update_one({"_id": ref_oid}, {"$set": {"status": "running"}})
-        try:
-            res = runner.execute(
-                language=run_doc["language"],
-                source_code=run_doc["source"],
-                stdin=run_doc.get("stdin", ""),
-                time_limit_ms=int(run_doc.get("time_limit_ms", 2000)),
-                memory_limit_mb=int(run_doc.get("memory_limit_mb", 128)),
-            )
-            db.runs.update_one(
-                {"_id": ref_oid},
-                {
-                    "$set": {
-                        "status": "completed",
-                        "outcome": res["outcome"],
-                        "stdout": res["stdout"],
-                        "stderr": res["stderr"],
-                        "compile_output": res["compile_output"],
-                        "message": res["message"],
-                        "runtime_ms": res["runtime_ms"],
-                        "memory_kb": res["memory_kb"],
-                        "completed_at": utcnow(),
-                    }
-                },
-            )
-            mark_job_done(db, job_key)
-            return "done"
-        except (RunnerUnavailableError, RunnerLanguageError) as exc:
-            outcome = mark_job_retry_or_fail(db, job, str(exc))
-            if outcome == "failed":
+    try:
+        if kind == "practice_run":
+            run_doc = db.runs.find_one({"_id": ref_oid})
+            if not run_doc:
+                mark_job_done(db, job_key)
+                return "missing"
+            db.runs.update_one({"_id": ref_oid}, {"$set": {"status": "running"}})
+            try:
+                res = runner.execute(
+                    language=run_doc["language"],
+                    source_code=run_doc["source"],
+                    stdin=run_doc.get("stdin", ""),
+                    time_limit_ms=int(run_doc.get("time_limit_ms", 2000)),
+                    memory_limit_mb=int(run_doc.get("memory_limit_mb", 128)),
+                )
+                db.runs.update_one(
+                    {"_id": ref_oid},
+                    {
+                        "$set": {
+                            "status": "completed",
+                            "outcome": res["outcome"],
+                            "stdout": res["stdout"],
+                            "stderr": res["stderr"],
+                            "compile_output": res["compile_output"],
+                            "message": res["message"],
+                            "runtime_ms": res["runtime_ms"],
+                            "memory_kb": res["memory_kb"],
+                            "completed_at": utcnow(),
+                        }
+                    },
+                )
+                mark_job_done(db, job_key)
+                return "done"
+            except (RunnerPermanentError, RunnerLanguageError) as exc:
+                mark_job_retry_or_fail(db, job, str(exc), force_fail=True)
                 db.runs.update_one(
                     {"_id": ref_oid},
                     {
@@ -389,81 +497,161 @@ def process_grading_job(db, job_key: str, worker_name: str, lease_seconds: int =
                         }
                     },
                 )
-            return outcome
+                return "failed"
+            except RunnerUnavailableError as exc:
+                outcome = mark_job_retry_or_fail(db, job, str(exc))
+                if outcome == "retry":
+                    db.runs.update_one(
+                        {"_id": ref_oid},
+                        {"$set": {"status": "queued", "message": "Runner temporarily busy; retrying…"}},
+                    )
+                else:
+                    db.runs.update_one(
+                        {"_id": ref_oid},
+                        {
+                            "$set": {
+                                "status": "failed",
+                                "outcome": "infra_error",
+                                "message": str(exc),
+                                "completed_at": utcnow(),
+                            }
+                        },
+                    )
+                return outcome
+            except Exception as exc:
+                logger.warning("Unexpected error executing run %s (%s)", ref_oid, exc.__class__.__name__)
+                outcome = mark_job_retry_or_fail(db, job, f"unexpected:{exc.__class__.__name__}")
+                if outcome == "retry":
+                    db.runs.update_one({"_id": ref_oid}, {"$set": {"status": "queued"}})
+                else:
+                    db.runs.update_one(
+                        {"_id": ref_oid},
+                        {
+                            "$set": {
+                                "status": "failed",
+                                "outcome": "infra_error",
+                                "message": "Execution service encountered an unexpected error.",
+                                "completed_at": utcnow(),
+                            }
+                        },
+                    )
+                return outcome
 
-    elif kind == "submission":
-        sub_doc = db.submissions.find_one({"_id": ref_oid})
-        if not sub_doc:
-            mark_job_done(db, job_key)
-            return "missing"
-        db.submissions.update_one({"_id": ref_oid}, {"$set": {"status": "grading"}})
+        elif kind == "submission":
+            sub_doc = db.submissions.find_one({"_id": ref_oid})
+            if not sub_doc:
+                mark_job_done(db, job_key)
+                return "missing"
+            db.submissions.update_one({"_id": ref_oid}, {"$set": {"status": "grading"}})
 
-        version_doc = db.problem_versions.find_one({"_id": sub_doc["problem_version_id"]})
-        if not version_doc:
-            db.submissions.update_one(
-                {"_id": ref_oid},
-                {"$set": {"status": "failed", "verdict": "infra_error", "infra_error": True, "graded_at": now}},
+            version_doc = db.problem_versions.find_one({"_id": sub_doc["problem_version_id"]})
+            if not version_doc:
+                db.submissions.update_one(
+                    {"_id": ref_oid},
+                    {
+                        "$set": {
+                            "status": "infra_error",
+                            "verdict": "infra_error",
+                            "error_summary": "Problem version unavailable.",
+                            "infra_error": True,
+                            "graded_at": now,
+                        }
+                    },
+                )
+                mark_job_done(db, job_key)
+                return "failed"
+
+            hidden_cases = list(
+                db.problem_hidden_cases.find(
+                    {
+                        "problem_id": sub_doc["problem_id"],
+                        "version_number": version_doc["version_number"],
+                    }
+                ).sort("case_index", 1)
             )
-            mark_job_done(db, job_key)
-            return "failed"
+            try:
+                graded = grade_against_cases(
+                    runner=runner,
+                    language=sub_doc["language"],
+                    source_code=sub_doc["source"],
+                    hidden_cases=hidden_cases,
+                    time_limit_ms=int(version_doc.get("time_limit_ms", 1000)),
+                    memory_limit_mb=int(version_doc.get("memory_limit_mb", 128)),
+                    checker_mode=version_doc.get("checker_mode", "exact"),
+                    on_progress=lambda _idx, _tot: renew_job_lease(
+                        db, job_key, worker_name, lease_seconds=lease_seconds
+                    ),
+                )
+            except Exception as exc:
+                logger.warning("Unexpected error grading submission %s (%s)", ref_oid, exc.__class__.__name__)
+                action = mark_job_retry_or_fail(db, job, f"unexpected:{exc.__class__.__name__}")
+                if action == "retry":
+                    db.submissions.update_one({"_id": ref_oid}, {"$set": {"status": "queued"}})
+                    return "retry"
+                db.submissions.update_one(
+                    {"_id": ref_oid},
+                    {
+                        "$set": {
+                            "status": "infra_error",
+                            "verdict": "infra_error",
+                            "error_summary": "Grading service encountered an unexpected error.",
+                            "infra_error": True,
+                            "graded_at": utcnow(),
+                        }
+                    },
+                )
+                return "failed"
 
-        hidden_cases = list(
-            db.problem_hidden_cases.find(
-                {
-                    "problem_id": sub_doc["problem_id"],
-                    "version_number": version_doc["version_number"],
-                }
-            ).sort("case_index", 1)
-        )
-        graded = grade_against_cases(
-            runner=runner,
-            language=sub_doc["language"],
-            source_code=sub_doc["source"],
-            hidden_cases=hidden_cases,
-            time_limit_ms=int(version_doc.get("time_limit_ms", 1000)),
-            memory_limit_mb=int(version_doc.get("memory_limit_mb", 128)),
-            checker_mode=version_doc.get("checker_mode", "exact"),
-        )
-        if graded["infra_error"]:
-            action = mark_job_retry_or_fail(db, job, graded["error_summary"] or "runner_error")
-            if action == "retry":
-                db.submissions.update_one({"_id": ref_oid}, {"$set": {"status": "queued"}})
-                return "retry"
-            # Do not count infrastructure fault as a wrong answer.
+            if graded["infra_error"]:
+                action = mark_job_retry_or_fail(
+                    db,
+                    job,
+                    graded["error_summary"] or "runner_error",
+                    force_fail=bool(graded.get("permanent_error", False)),
+                )
+                if action == "retry":
+                    db.submissions.update_one({"_id": ref_oid}, {"$set": {"status": "queued"}})
+                    return "retry"
+                # Do not count infrastructure fault as a wrong answer.
+                db.submissions.update_one(
+                    {"_id": ref_oid},
+                    {
+                        "$set": {
+                            "status": "infra_error",
+                            "verdict": "infra_error",
+                            "passed_count": graded["passed_count"],
+                            "total_count": graded["total_count"],
+                            "case_outcomes": graded["case_outcomes"],
+                            "error_summary": graded["error_summary"],
+                            "infra_error": True,
+                            "graded_at": utcnow(),
+                        }
+                    },
+                )
+                return "failed"
+
             db.submissions.update_one(
                 {"_id": ref_oid},
                 {
                     "$set": {
-                        "status": "infra_error",
-                        "verdict": "infra_error",
+                        "status": "graded",
+                        "verdict": graded["verdict"],
                         "passed_count": graded["passed_count"],
                         "total_count": graded["total_count"],
                         "case_outcomes": graded["case_outcomes"],
                         "error_summary": graded["error_summary"],
-                        "infra_error": True,
+                        "infra_error": False,
                         "graded_at": utcnow(),
                     }
                 },
             )
-            return "failed"
+            if sub_doc.get("scope", "practice") == "practice" and graded["verdict"] == "accepted":
+                _invalidate_leaderboard_cache()
+            mark_job_done(db, job_key)
+            return "done"
 
-        db.submissions.update_one(
-            {"_id": ref_oid},
-            {
-                "$set": {
-                    "status": "graded",
-                    "verdict": graded["verdict"],
-                    "passed_count": graded["passed_count"],
-                    "total_count": graded["total_count"],
-                    "case_outcomes": graded["case_outcomes"],
-                    "error_summary": graded["error_summary"],
-                    "infra_error": False,
-                    "graded_at": utcnow(),
-                }
-            },
-        )
         mark_job_done(db, job_key)
-        return "done"
-
-    mark_job_done(db, job_key)
-    return "ignored"
+        return "ignored"
+    finally:
+        if owns_runner and hasattr(runner, "close"):
+            runner.close()

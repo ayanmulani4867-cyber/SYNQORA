@@ -142,6 +142,15 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "WORKER_LEASE_SECONDS": max(10, _as_int(os.environ.get("WORKER_LEASE_SECONDS"), 60)),
         "WORKER_MAX_RETRIES": max(1, _as_int(os.environ.get("WORKER_MAX_RETRIES"), 3)),
         "WORKER_BLOCK_MS": min(30000, max(100, _as_int(os.environ.get("WORKER_BLOCK_MS"), 1000))),
+        "WORKER_REDIS_CONNECT_TIMEOUT_MS": min(
+            30000, max(1000, _as_int(os.environ.get("WORKER_REDIS_CONNECT_TIMEOUT_MS"), 5000))
+        ),
+        "WORKER_HEARTBEAT_STALE_SECONDS": min(
+            300, max(15, _as_int(os.environ.get("WORKER_HEARTBEAT_STALE_SECONDS"), 45))
+        ),
+        "ALLOW_INLINE_RUNNER_FALLBACK": _as_bool(
+            os.environ.get("ALLOW_INLINE_RUNNER_FALLBACK"), default=(not is_testing)
+        ),
         "SERVE_FRONTEND": _as_bool(os.environ.get("SERVE_FRONTEND"), False),
         "FRONTEND_DIST_DIR": os.environ.get(
             "FRONTEND_DIST_DIR", str(ROOT_DIR / "frontend" / "dist")

@@ -7,11 +7,15 @@ All language IDs are discovered dynamically from GET {RUNNER_URL}/languages.
 from __future__ import annotations
 
 import base64
+import logging
 import re
 import time
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
+
+logger = logging.getLogger("synqora.runner")
 
 MAX_OUTPUT_CHARS = 16384
 
@@ -20,8 +24,60 @@ class RunnerUnavailableError(RuntimeError):
     """Raised when the isolated runner API is not configured or temporarily unreachable."""
 
 
+class RunnerPermanentError(RunnerUnavailableError):
+    """Raised for non-transient runner errors (auth/config/4xx) that should not be retried."""
+
+
 class RunnerLanguageError(RuntimeError):
     """Raised when a requested language is not verified/installed on the runner."""
+
+
+_NON_RETRYABLE_HTTP = {400, 401, 402, 403, 404, 405, 422}
+
+_GCC_ERROR_RE = re.compile(
+    r"(?:\.(?:c|h|cc|cpp|cxx|hpp):\d+(?::\d+)?:\s*(?:fatal\s+)?error:"
+    r"|undefined reference to"
+    r"|collect2:\s*error:"
+    r"|multiple definition of"
+    r"|ld returned \d+ exit status)",
+    re.IGNORECASE,
+)
+_JAVA_ERROR_RE = re.compile(
+    r"(?:\.java:\d+:\s*error:|error:\s*compilation failed|^error:\s)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_PY_SYNTAX_RE = re.compile(
+    r"(?:^|\n)(?:SyntaxError|IndentationError|TabError):",
+)
+
+
+def _redact_secret(text: str, secret: str) -> str:
+    cleaned = str(text or "").replace("\r", " ").replace("\n", " ").strip()
+    if secret and len(secret) >= 4:
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned[:220]
+
+
+def _extract_http_error_hint(resp, secret: str) -> str:
+    try:
+        data = resp.json()
+        if isinstance(data, dict):
+            raw = data.get("error") or data.get("message") or data.get("detail") or ""
+            return _redact_secret(str(raw), secret)
+    except Exception:
+        pass
+    return _redact_secret(getattr(resp, "text", ""), secret)
+
+
+def _normalize_onlinecompiler_url(url: str) -> str:
+    cleaned = (url or "").strip() or "https://api.onlinecompiler.io/api/run-code-sync/"
+    parts = urlsplit(cleaned)
+    path = parts.path or ""
+    if not path or path == "/":
+        path = "/api/run-code-sync/"
+    elif not path.endswith("/"):
+        path = path + "/"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
 
 LANGUAGE_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -195,9 +251,19 @@ class RunnerAdapter:
                 headers=self._headers(),
                 timeout=self.timeout_seconds,
             )
+            status_code = getattr(resp, "status_code", None)
+            if status_code in _NON_RETRYABLE_HTTP:
+                hint = _extract_http_error_hint(resp, self.runner_token)
+                logger.warning("Judge0 submit rejected HTTP %s for %s: %s", status_code, language, hint)
+                raise RunnerPermanentError(
+                    f"Runner rejected execution request (HTTP {status_code})."
+                )
             resp.raise_for_status()
             body = resp.json()
+        except RunnerPermanentError:
+            raise
         except Exception as exc:
+            logger.warning("Judge0 submit error for %s: %s", language, exc.__class__.__name__)
             raise RunnerUnavailableError(
                 f"Failed to submit execution job ({exc.__class__.__name__})."
             ) from exc
@@ -291,6 +357,12 @@ class RunnerAdapter:
             "memory_kb": memory_kb,
         }
 
+    def close(self) -> None:
+        try:
+            self._session.close()
+        except Exception:
+            pass
+
     def execute(
         self,
         language: str,
@@ -325,8 +397,11 @@ class OnlineCompilerAdapter:
         timeout_seconds: float = 15.0,
         session: requests.Session | None = None,
     ):
-        self.api_key = (api_key or "").strip()
-        self.api_url = (api_url or "https://api.onlinecompiler.io/api/run-code-sync/").strip()
+        raw_key = (api_key or "").strip()
+        if raw_key.lower().startswith("bearer ") and len(raw_key) > 7:
+            raw_key = raw_key[7:].strip()
+        self.api_key = raw_key
+        self.api_url = _normalize_onlinecompiler_url(api_url)
         self.compiler_map = dict(
             compiler_map
             or {
@@ -338,6 +413,12 @@ class OnlineCompilerAdapter:
         )
         self.timeout_seconds = max(10.0, float(timeout_seconds))
         self._session = session or requests.Session()
+
+    def close(self) -> None:
+        try:
+            self._session.close()
+        except Exception:
+            pass
 
     @property
     def is_configured(self) -> bool:
@@ -361,28 +442,32 @@ class OnlineCompilerAdapter:
         if not err:
             return False
         if language == "python":
-            return (
-                ("SyntaxError:" in err or "IndentationError:" in err or "TabError:" in err)
-                and "Traceback (most recent call last):" not in err
-            )
+            return bool(_PY_SYNTAX_RE.search(err)) and "Traceback (most recent call last):" not in err
         if language in {"c", "cpp"}:
+            if _GCC_ERROR_RE.search(err):
+                return True
+            err_lower = err.lower()
             return (runtime_s is None or runtime_s == 0.0) and (
-                "error:" in err or "fatal error:" in err or "undefined reference" in err
+                "error:" in err_lower or "fatal error:" in err_lower or "undefined reference" in err_lower
             )
         if language == "java":
-            return "error: compilation failed" in err.lower() or "Main.java:" in err and "error:" in err
+            return bool(_JAVA_ERROR_RE.search(err))
         return False
 
     def normalize_result(self, raw: dict[str, Any], language: str = "") -> dict[str, Any]:
-        status_str = str(raw.get("status") or "").lower()
+        status_str = str(raw.get("status") or "").strip().lower()
         exit_code = raw.get("exit_code")
-        try:
-            exit_code_int = int(exit_code) if exit_code is not None else (0 if status_str == "success" else 1)
-        except (TypeError, ValueError):
-            exit_code_int = 1
+        if exit_code is None:
+            exit_code_int = 0 if status_str in {"success", "ok", "completed"} else 1
+        else:
+            try:
+                exit_code_int = int(exit_code)
+            except (TypeError, ValueError):
+                exit_code_int = 1
         signal_val = raw.get("signal")
-        stdout = sanitize_diagnostic(str(raw.get("output") or ""))
-        raw_err = sanitize_diagnostic(str(raw.get("error") or ""))
+        signal_str = str(signal_val).strip().upper() if signal_val is not None else ""
+        stdout = sanitize_diagnostic("" if raw.get("output") is None else str(raw.get("output")))
+        raw_err = sanitize_diagnostic("" if raw.get("error") is None else str(raw.get("error")))
 
         runtime_s: float | None = None
         runtime_ms: float | None = None
@@ -404,25 +489,58 @@ class OnlineCompilerAdapter:
         compile_output = ""
         stderr = ""
         message = ""
+        err_lower = raw_err.lower()
 
-        if exit_code_int == 0 and status_str == "success":
+        is_api_infra_err = (
+            exit_code is None
+            and status_str not in {"success", "ok", "completed"}
+            and runtime_s is None
+            and memory_kb is None
+            and any(
+                marker in err_lower
+                for marker in (
+                    "invalid compiler",
+                    "unsupported compiler",
+                    "unknown compiler",
+                    "unauthorized",
+                    "invalid api key",
+                    "api key",
+                    "quota",
+                    "rate limit",
+                    "internal server error",
+                )
+            )
+        )
+
+        if is_api_infra_err or status_str in {"internal_error", "infra_error", "service_unavailable"}:
+            outcome = "infra_error"
+            message = "Execution service returned an internal or configuration error."
+        elif exit_code_int == 0 and status_str in {"", "success", "ok", "completed"}:
             outcome = "ok"
             stderr = raw_err
-        elif exit_code_int == 124:
+        elif exit_code_int == 124 or status_str in {"timeout", "tle", "time_limit_exceeded"}:
             outcome = "timeout"
             stderr = raw_err
             message = "Time limit exceeded."
-        elif exit_code_int == 137 or signal_val == 9 or "memory limit" in raw_err.lower():
+        elif (
+            exit_code_int == 137
+            or signal_val == 9
+            or signal_str in {"SIGKILL", "9"}
+            or status_str in {"memory_limit", "mle", "memory_limit_exceeded"}
+            or "memory limit" in err_lower
+        ):
             outcome = "memory_limit"
             stderr = raw_err
             message = "Memory limit exceeded."
-        elif exit_code_int == 153 or signal_val == 25:
+        elif exit_code_int == 153 or signal_val == 25 or signal_str in {"SIGXFSZ", "25"}:
             outcome = "runtime_error"
             stderr = raw_err
             message = "Output limit exceeded."
-        elif self._is_compile_error(language, raw_err, runtime_s):
+        elif status_str in {"compile_error", "compilation_error", "ce"} or self._is_compile_error(
+            language, raw_err, runtime_s
+        ):
             outcome = "compile_error"
-            compile_output = raw_err
+            compile_output = raw_err or "Compilation failed."
         else:
             outcome = "runtime_error"
             stderr = raw_err
@@ -438,6 +556,12 @@ class OnlineCompilerAdapter:
             "runtime_ms": runtime_ms,
             "memory_kb": memory_kb,
         }
+
+    def close(self) -> None:
+        try:
+            self._session.close()
+        except Exception:
+            pass
 
     def execute(
         self,
@@ -481,10 +605,17 @@ class OnlineCompilerAdapter:
                     self.api_url,
                     headers=headers,
                     json=payload,
-                    timeout=max(self.timeout_seconds, time_limit_s + 12.0),
+                    timeout=max(self.timeout_seconds, time_limit_s + 15.0),
                 )
             except Exception as exc:
                 last_exc = exc
+                logger.warning(
+                    "OnlineCompiler.io request failed (attempt %d/3, lang=%s, compiler=%s): %s",
+                    attempt + 1,
+                    language,
+                    compiler,
+                    exc.__class__.__name__,
+                )
                 if attempt < 2:
                     time.sleep(0.5 * (attempt + 1))
                     continue
@@ -493,12 +624,55 @@ class OnlineCompilerAdapter:
                 ) from exc
 
             if resp.status_code == 429 and attempt < 2:
-                time.sleep(0.8 * (attempt + 1))
+                retry_after = 0.8 * (attempt + 1)
+                hdrs = getattr(resp, "headers", None) or {}
+                ra_raw = hdrs.get("Retry-After") if hasattr(hdrs, "get") else None
+                if ra_raw:
+                    try:
+                        retry_after = min(5.0, max(0.5, float(ra_raw)))
+                    except (TypeError, ValueError):
+                        pass
+                logger.warning(
+                    "OnlineCompiler.io rate limited (HTTP 429, attempt %d/3); sleeping %.1fs",
+                    attempt + 1,
+                    retry_after,
+                )
+                time.sleep(retry_after)
                 continue
             if resp.status_code >= 500 and attempt < 2:
+                logger.warning(
+                    "OnlineCompiler.io server error HTTP %s (attempt %d/3, compiler=%s)",
+                    resp.status_code,
+                    attempt + 1,
+                    compiler,
+                )
                 time.sleep(0.5 * (attempt + 1))
                 continue
+            if resp.status_code in _NON_RETRYABLE_HTTP:
+                hint = _extract_http_error_hint(resp, self.api_key)
+                logger.warning(
+                    "OnlineCompiler.io rejected request HTTP %s (compiler=%s): %s",
+                    resp.status_code,
+                    compiler,
+                    hint,
+                )
+                if resp.status_code in {401, 403}:
+                    raise RunnerPermanentError(
+                        f"OnlineCompiler.io authentication failed (HTTP {resp.status_code}). Check ONLINECOMPILER_API_KEY."
+                    )
+                if resp.status_code == 402:
+                    raise RunnerPermanentError(
+                        "OnlineCompiler.io quota/plan limit reached (HTTP 402)."
+                    )
+                raise RunnerPermanentError(
+                    f"OnlineCompiler.io returned HTTP {resp.status_code}."
+                )
             if resp.status_code != 200:
+                logger.warning(
+                    "OnlineCompiler.io unexpected HTTP %s (compiler=%s)",
+                    resp.status_code,
+                    compiler,
+                )
                 raise RunnerUnavailableError(
                     f"OnlineCompiler.io returned HTTP {resp.status_code}."
                 )
@@ -529,10 +703,16 @@ def resolve_runner_provider(config: dict[str, Any]) -> str:
 def build_runner_from_config(config: dict[str, Any]) -> RunnerAdapter | OnlineCompilerAdapter:
     provider = resolve_runner_provider(config)
     if provider == "onlinecompiler":
-        api_key = str(config.get("ONLINECOMPILER_API_KEY") or config.get("RUNNER_TOKEN") or "").strip()
+        runner_url_raw = str(config.get("RUNNER_URL") or "").strip()
+        is_oc_runner_url = "onlinecompiler.io" in runner_url_raw.lower()
+        api_key = str(
+            config.get("ONLINECOMPILER_API_KEY")
+            or (config.get("RUNNER_TOKEN") if is_oc_runner_url else "")
+            or ""
+        ).strip()
         api_url = str(
             config.get("ONLINECOMPILER_URL")
-            or config.get("RUNNER_URL")
+            or (runner_url_raw if is_oc_runner_url else "")
             or "https://api.onlinecompiler.io/api/run-code-sync/"
         ).strip()
         return OnlineCompilerAdapter(

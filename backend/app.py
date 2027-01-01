@@ -137,6 +137,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             app.logger.warning("No email provider set (BREVO_API_KEY / SMTP_HOST); OTP emails will return HTTP 503.")
         if not app.config.get("ONLINECOMPILER_API_KEY") and not app.config.get("RUNNER_URL"):
             app.logger.warning("No runner configured (ONLINECOMPILER_API_KEY / RUNNER_URL); execution will return HTTP 503.")
+        elif app.config.get("RUNNER_PROVIDER") == "onlinecompiler" and not app.config.get("ONLINECOMPILER_API_KEY"):
+            app.logger.warning("RUNNER_PROVIDER=onlinecompiler is set but ONLINECOMPILER_API_KEY is empty; execution will return HTTP 503.")
         if app.config.get("COOKIE_SECURE") and str(app.config.get("PUBLIC_ORIGIN", "")).startswith("http://"):
             app.logger.warning("COOKIE_SECURE is true while PUBLIC_ORIGIN uses http://; session cookies require HTTPS.")
 

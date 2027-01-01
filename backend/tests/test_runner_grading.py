@@ -5,10 +5,15 @@ from __future__ import annotations
 import base64
 
 from backend.services.execution_service import process_grading_job
-from backend.services.grading_service import compare_output
+from backend.services.grading_service import compare_output, grade_against_cases
 from backend.services.problem_service import seed_sum_of_two_integers
-from backend.services.queue_service import reconcile_missed_jobs
-from backend.services.runner_adapter import RunnerAdapter, RunnerUnavailableError
+from backend.services.queue_service import claim_job_lease, reconcile_missed_jobs
+from backend.services.runner_adapter import (
+    OnlineCompilerAdapter,
+    RunnerAdapter,
+    RunnerPermanentError,
+    RunnerUnavailableError,
+)
 from backend.tests.conftest import login_client, make_user
 
 
@@ -192,3 +197,124 @@ def test_submission_grading_privacy_idempotency_and_reconciliation(app):
     assert graded_inf["verdict"] == "infra_error"
     assert graded_inf["infra_error"] is True
     assert graded_inf["verdict"] != "wrong_answer"
+
+
+def test_practice_run_and_submission_verdicts_permanent_fail_and_poison_pill(app):
+    with app.app_context():
+        seeded = seed_sum_of_two_integers()
+    pid = seeded["problem_id"]
+    owner = make_user(app, "a@example.com", "user_a")
+    make_user(app, "b@example.com", "user_b")
+    ca, ha = login_client(app, "a@example.com")
+    cb, _ = login_client(app, "b@example.com")
+    db = app.extensions["mongo_db"]
+
+    class _OcResp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._data = data
+            self.headers = {}
+
+        def json(self):
+            return self._data
+
+    class _FakeOcSession:
+        def __init__(self, fn):
+            self._fn = fn
+
+        def post(self, url, headers=None, json=None, timeout=None):
+            return self._fn(json)
+
+    def _adder(payload):
+        if "BAD_SYNTAX" in payload["code"]:
+            return _OcResp(200, {"status": "error", "exit_code": 1, "time": "0.02", "error": "SyntaxError: invalid syntax"})
+        if "DIV_ZERO" in payload["code"]:
+            return _OcResp(200, {"status": "error", "exit_code": 1, "time": "0.03", "error": "Traceback (most recent call last):\nZeroDivisionError: division by zero"})
+        if "LOOP" in payload["code"]:
+            return _OcResp(200, {"status": "error", "exit_code": 124, "time": "1.01", "error": ""})
+        if "WRONG" in payload["code"]:
+            return _OcResp(200, {"status": "success", "exit_code": 0, "time": "0.01", "output": "999\n"})
+        parts = payload["input"].strip().split()
+        ans = str(int(parts[0]) + int(parts[1])) + "\n"
+        return _OcResp(200, {"status": "success", "exit_code": 0, "time": "0.02", "memory": "12000", "output": ans})
+
+    oc = OnlineCompilerAdapter(api_key="test-key", session=_FakeOcSession(_adder))
+    app.extensions["runner_adapter"] = oc
+
+    # Disallowed language rejected on practice run
+    bad_lang = ca.post("/api/runs", json={"problem_id": pid, "language": "ruby", "source": "puts 1"}, headers=ha)
+    assert bad_lang.status_code == 400
+
+    # Run Code with custom input #1 and #2 + cross-user isolation
+    r1 = ca.post("/api/runs", json={"problem_id": pid, "language": "python", "source": "a,b=map(int,input().split())\nprint(a+b)", "stdin": "10 20"}, headers=ha)
+    assert r1.status_code == 202
+    r1_id = r1.get_json()["job_id"]
+    j1 = db.grading_jobs.find_one({"ref_id": r1_id})
+    process_grading_job(db, j1["job_key"], "w1", runner=oc)
+    r1_out = ca.get(f"/api/runs/{r1_id}").get_json()["run"]
+    assert r1_out["status"] == "completed" and r1_out["outcome"] == "ok" and r1_out["stdout"].strip() == "30"
+    assert cb.get(f"/api/runs/{r1_id}").status_code == 403
+
+    r2 = ca.post("/api/runs", json={"problem_id": pid, "language": "python", "source": "a,b=map(int,input().split())\nprint(a+b)", "stdin": "42 58"}, headers=ha)
+    r2_id = r2.get_json()["job_id"]
+    j2 = db.grading_jobs.find_one({"ref_id": r2_id})
+    process_grading_job(db, j2["job_key"], "w1", runner=oc)
+    assert ca.get(f"/api/runs/{r2_id}").get_json()["run"]["stdout"].strip() == "100"
+
+    # Submit Accepted (score_percent=100.0), Wrong Answer (0.0), Compile Error, Runtime Error, TLE
+    for req_id, code, expected_verdict, expected_pct in [
+        ("ok-sub", "a,b=map(int,input().split())\nprint(a+b)", "accepted", 100.0),
+        ("wa-sub", "# WRONG\nprint(999)", "wrong_answer", 0.0),
+        ("ce-sub", "BAD_SYNTAX", "compile_error", 0.0),
+        ("re-sub", "DIV_ZERO", "runtime_error", 0.0),
+        ("tle-sub", "LOOP", "timeout", 0.0),
+    ]:
+        sr = ca.post("/api/submissions", json={"problem_id": pid, "language": "python", "source": code, "client_request_id": req_id}, headers=ha)
+        sid = sr.get_json()["submission"]["id"]
+        job = db.grading_jobs.find_one({"ref_id": sid})
+        process_grading_job(db, job["job_key"], "w1", runner=oc)
+        sub_out = ca.get(f"/api/submissions/{sid}").get_json()["submission"]
+        assert sub_out["verdict"] == expected_verdict, (req_id, sub_out)
+        assert sub_out["score_percent"] == expected_pct
+        assert cb.get(f"/api/submissions/{sid}").status_code == 403
+        if expected_verdict == "compile_error":
+            assert "SyntaxError" in sub_out["compile_error_summary"]
+        if expected_verdict == "runtime_error":
+            # Never leak hidden runtime stderr
+            assert "ZeroDivisionError" not in str(sub_out)
+
+    # Unknown outcome from runner must become infra_error, never wrong_answer
+    class _WeirdRunner:
+        def execute(self, **_kwargs):
+            return {"outcome": "mystery_status", "stdout": "0\n", "stderr": "", "compile_output": "", "message": "", "runtime_ms": 1, "memory_kb": 1}
+
+    g = grade_against_cases(_WeirdRunner(), "python", "print(0)", [{"input": "0 0", "expected_output": "0"}], 1000, 128)
+    assert g["verdict"] == "infra_error" and g["infra_error"] is True
+
+    # RunnerPermanentError fails immediately on attempt 1 (no 3x retry loop)
+    class _PermFailRunner:
+        def execute(self, **_kwargs):
+            raise RunnerPermanentError("OnlineCompiler.io authentication failed (HTTP 401).")
+
+    r_perm = ca.post("/api/runs", json={"problem_id": pid, "language": "python", "source": "print(1)", "stdin": ""}, headers=ha)
+    rp_id = r_perm.get_json()["job_id"]
+    jp = db.grading_jobs.find_one({"ref_id": rp_id})
+    assert process_grading_job(db, jp["job_key"], "w1", runner=_PermFailRunner()) == "failed"
+    rp_out = ca.get(f"/api/runs/{rp_id}").get_json()["run"]
+    assert rp_out["status"] == "failed" and rp_out["outcome"] == "infra_error"
+
+    # Poison-pill stale processing job at max_retries is marked failed cleanly during reconciliation
+    db.grading_jobs.update_one(
+        {"job_key": j1["job_key"]},
+        {"$set": {"status": "processing", "attempts": 3, "max_retries": 3, "lease_until": db.grading_jobs.find_one({"_id": j1["_id"]})["created_at"]}},
+    )
+    assert claim_job_lease(db, j1["job_key"], "w2") is None
+    reconcile_missed_jobs(db, app.extensions["redis_client"], app.config["REDIS_NAMESPACE"], app.config["WORKER_STREAM_NAME"])
+    assert db.grading_jobs.find_one({"_id": j1["_id"]})["status"] == "failed"
+
+    # Ready & languages endpoints expose worker_online / provider without secrets
+    ready = ca.get("/api/ready").get_json()
+    assert ready["runner_configured"] is True
+    assert "worker_online" in ready
+    assert "test-key" not in str(ready)
+    assert owner["_id"] is not None
