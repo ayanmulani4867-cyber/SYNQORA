@@ -42,6 +42,19 @@ def get_draft(user: dict[str, Any], context_type: str, context_id: str, problem_
         if not is_public and not is_owner:
             return {"error": "Problem not found."}, 404
 
+    elif ctx["context_type"] == "exam":
+        tid = parse_object_id(ctx["context_id"])
+        if tid is None:
+            return {"error": "Invalid exam context."}, 400
+        test_doc = db.tests.find_one({"_id": tid})
+        if not test_doc:
+            return {"error": "Test not found."}, 404
+        is_host = user.get("role") == "admin" or test_doc.get("owner_id") == user["_id"]
+        if not is_host:
+            mem = db.test_memberships.find_one({"test_id": tid, "user_id": user["_id"], "status": "active"})
+            if not mem:
+                return {"error": "Forbidden."}, 403
+
     doc = db.drafts.find_one({"user_id": user["_id"], **ctx})
     if not doc:
         # New answer ALWAYS starts completely blank (0 source characters).

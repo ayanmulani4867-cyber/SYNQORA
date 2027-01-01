@@ -522,3 +522,120 @@ def update_profile(user_doc: dict[str, Any], payload: dict[str, Any]) -> tuple[d
     db.users.update_one({"_id": user_doc["_id"]}, {"$set": updates})
     updated = db.users.find_one({"_id": user_doc["_id"]})
     return {"user": public_user(updated)}, 200
+
+
+def change_user_password(
+    user_doc: dict[str, Any], current_password: str, new_password: str
+) -> tuple[dict[str, Any] | None, str | None, int]:
+    """Verify current password, enforce strength and non-reuse, clear must_change_password."""
+    if not current_password or not verify_password(user_doc.get("password_hash", ""), current_password):
+        return None, "Current password is incorrect.", 401
+    pw_err = validate_password_strength(new_password)
+    if pw_err:
+        return None, pw_err, 400
+    if verify_password(user_doc.get("password_hash", ""), new_password):
+        return None, "New password must be different from the current password.", 400
+
+    now = utcnow()
+    db = get_db()
+    db.users.update_one(
+        {"_id": user_doc["_id"]},
+        {
+            "$set": {
+                "password_hash": hash_password(new_password),
+                "must_change_password": False,
+                "password_updated_at": now,
+                "updated_at": now,
+            }
+        },
+    )
+    revoke_all_user_sessions(user_doc["_id"])
+    log_audit(
+        db,
+        user_doc["_id"],
+        "auth.password_changed",
+        "user",
+        user_doc["_id"],
+        {"cleared_bootstrap_flag": bool(user_doc.get("must_change_password", False))},
+        actor_role=user_doc["role"],
+    )
+    updated = db.users.find_one({"_id": user_doc["_id"]})
+    return updated, None, 200
+
+
+def ensure_bootstrap_admin(db, config: dict[str, Any]) -> dict[str, Any]:
+    """Idempotently provision the initial administrator account from protected environment variables.
+
+    Never hardcodes credentials, never duplicates an existing admin/username/email,
+    never stores plaintext passwords, and always marks must_change_password=True on creation.
+    """
+    username = str(config.get("BOOTSTRAP_ADMIN_USERNAME") or "").strip()
+    password = str(config.get("BOOTSTRAP_ADMIN_PASSWORD") or "")
+    raw_email = str(config.get("BOOTSTRAP_ADMIN_EMAIL") or "").strip()
+    full_name = str(config.get("BOOTSTRAP_ADMIN_FULL_NAME") or "SYNQORA Administrator").strip()[:100]
+
+    if not username or not password:
+        return {"created": False, "reason": "env_not_configured"}
+
+    if not is_valid_username(username):
+        return {"created": False, "reason": "invalid_username"}
+
+    email_norm = normalize_email(raw_email)
+    if not email_norm or not is_valid_email(email_norm):
+        return {"created": False, "reason": "invalid_or_missing_email"}
+
+    pw_err = validate_password_strength(password)
+    if pw_err:
+        return {"created": False, "reason": "weak_password"}
+
+    username_norm = normalize_username(username)
+    # Do not duplicate if the username, email, or a matching bootstrap admin already exists.
+    existing = db.users.find_one(
+        {
+            "$or": [
+                {"username_norm": username_norm},
+                {"email_norm": email_norm},
+            ]
+        }
+    )
+    if existing:
+        return {"created": False, "reason": "already_exists", "user_id": str(existing["_id"])}
+
+    # Also skip if any administrator account was already provisioned via bootstrap.
+    if db.users.find_one({"role": "admin", "bootstrapped": True}):
+        return {"created": False, "reason": "admin_already_bootstrapped"}
+
+    now = utcnow()
+    doc = {
+        "email": email_norm,
+        "email_norm": email_norm,
+        "username": username,
+        "username_norm": username_norm,
+        "full_name": full_name or username,
+        "display_name": full_name or username,
+        "show_in_public_standings": False,
+        "password_hash": hash_password(password),
+        "role": "admin",
+        "faculty_status": None,
+        "status": "active",
+        "email_verified": True,
+        "must_change_password": True,
+        "bootstrapped": True,
+        "created_at": now,
+        "verified_at": now,
+    }
+    try:
+        res = db.users.insert_one(doc)
+    except DuplicateKeyError:
+        return {"created": False, "reason": "already_exists_race"}
+
+    log_audit(
+        db,
+        res.inserted_id,
+        "admin.bootstrap_created",
+        "user",
+        res.inserted_id,
+        {"username_norm": username_norm},
+        actor_role="system",
+    )
+    return {"created": True, "reason": "created", "user_id": str(res.inserted_id)}

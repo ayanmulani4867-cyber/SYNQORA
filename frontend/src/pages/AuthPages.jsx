@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
-import { apiRequest } from "../api.js";
+import { apiRequest, safeNextPath } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../components/UiHelpers.jsx";
 
@@ -54,11 +54,15 @@ function PasswordInput({ id, value, onChange, autoComplete = "current-password",
 }
 
 export function LoginPage() {
-  const { login } = useAuth();
+  const { user, loading, login, logout, sessionMode } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const nextPath = safeNextPath(params.get("next"));
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [isolated, setIsolated] = useState(false);
+  const [switchMode, setSwitchMode] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -67,9 +71,13 @@ export function LoginPage() {
     setError("");
     setBusy(true);
     try {
-      const user = await login(identifier.trim(), password);
-      toast.success(`Welcome back, ${user.display_name || user.username}`);
-      navigate("/");
+      const signedInUser = await login(identifier.trim(), password, { isolated });
+      toast.success(`Welcome back, ${signedInUser.display_name || signedInUser.username}`);
+      if (signedInUser.must_change_password) {
+        navigate("/change-password", { replace: true });
+      } else {
+        navigate(nextPath, { replace: true });
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -77,8 +85,53 @@ export function LoginPage() {
     }
   }
 
+  async function handleSignOut() {
+    setBusy(true);
+    try {
+      await logout();
+      setSwitchMode(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!loading && user && !switchMode) {
+    return (
+      <AuthShell
+        title="Already signed in"
+        subtitle={`This tab is currently signed in as ${user.username}${sessionMode === "tab_header" ? " (tab-isolated)" : ""}.`}
+      >
+        <div className="cz-form-grid">
+          <button
+            type="button"
+            className="cz-btn cz-btn-primary"
+            onClick={() => navigate(user.must_change_password ? "/change-password" : nextPath, { replace: true })}
+          >
+            {user.must_change_password ? "Change Initial Password" : "Continue to Dashboard"}
+          </button>
+          <button
+            type="button"
+            className="cz-btn cz-btn-secondary"
+            onClick={() => {
+              setIsolated(true);
+              setSwitchMode(true);
+            }}
+          >
+            Sign in to another account (isolated tab)
+          </button>
+          <button type="button" className="cz-btn cz-btn-secondary" disabled={busy} onClick={handleSignOut}>
+            {busy ? "Signing out…" : "Sign Out"}
+          </button>
+        </div>
+      </AuthShell>
+    );
+  }
+
   return (
-    <AuthShell title="Sign in to SYNQORA" subtitle="Use your verified email or username.">
+    <AuthShell
+      title={switchMode ? "Isolated tab sign-in" : "Sign in to SYNQORA"}
+      subtitle="Use your verified email or username."
+    >
       <form className="cz-form-grid" onSubmit={onSubmit}>
         {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
         <div className="cz-field">
@@ -103,6 +156,25 @@ export function LoginPage() {
             onChange={(e) => setPassword(e.target.value)}
           />
         </div>
+        <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: "0.82rem", color: "var(--cz-text-secondary)" }}>
+          <input
+            id="login-isolated"
+            type="checkbox"
+            checked={isolated}
+            onChange={(e) => setIsolated(e.target.checked)}
+            style={{ marginTop: 2 }}
+          />
+          <span>
+            Keep this login isolated to this tab (same-browser multi-account)
+          </span>
+        </label>
+        {isolated && (
+          <div className="cz-alert cz-alert-info" style={{ fontSize: "0.8rem" }}>
+            <div>
+              This tab uses an independent server-issued token in <code>sessionStorage</code> so it does not overwrite cookies in other tabs. For maximum protection against browser script attacks, prefer separate browser profiles with default cookie sessions.
+            </div>
+          </div>
+        )}
         <button type="submit" className="cz-btn cz-btn-primary" disabled={busy}>
           {busy ? "Signing in…" : "Sign In"}
         </button>
@@ -407,6 +479,106 @@ export function ForgotPasswordPage() {
           {busy ? "Please wait…" : step === 1 ? "Send Reset Code" : "Update Password"}
         </button>
         <Link to="/login" style={{ textAlign: "center", fontSize: "0.85rem" }}>Back to Sign In</Link>
+      </form>
+    </AuthShell>
+  );
+}
+
+export function ForcePasswordChangePage() {
+  const { user, loading, changePassword, logout } = useAuth();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  if (loading) {
+    return (
+      <AuthShell title="Checking session…">
+        <p style={{ fontSize: "0.875rem", color: "var(--cz-text-muted)" }}>Please wait.</p>
+      </AuthShell>
+    );
+  }
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (!user.must_change_password) {
+    return <Navigate to="/" replace />;
+  }
+
+  async function onSubmit(e) {
+    e.preventDefault();
+    setError("");
+    if (newPassword !== confirmPassword) {
+      setError("New passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await changePassword(currentPassword, newPassword);
+      toast.success("Password updated. Your session has been refreshed.");
+      navigate("/", { replace: true });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSignOut() {
+    setBusy(true);
+    try {
+      await logout();
+      navigate("/login", { replace: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AuthShell
+      title="Change initial password"
+      subtitle={`Account "${user.username}" must set a new password before continuing.`}
+    >
+      <form className="cz-form-grid" onSubmit={onSubmit}>
+        {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
+        <div className="cz-field">
+          <label htmlFor="cp-current">Current Password</label>
+          <PasswordInput
+            id="cp-current"
+            autoComplete="current-password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+          />
+        </div>
+        <div className="cz-field">
+          <label htmlFor="cp-new">New Password (8+ chars, letter & number)</label>
+          <PasswordInput
+            id="cp-new"
+            autoComplete="new-password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+          />
+        </div>
+        <div className="cz-field">
+          <label htmlFor="cp-confirm">Confirm New Password</label>
+          <PasswordInput
+            id="cp-confirm"
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+          />
+        </div>
+        <button type="submit" className="cz-btn cz-btn-primary" disabled={busy}>
+          {busy ? "Updating…" : "Update Password & Continue"}
+        </button>
+        <button type="button" className="cz-btn cz-btn-secondary" disabled={busy} onClick={handleSignOut}>
+          Sign Out
+        </button>
       </form>
     </AuthShell>
   );

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   Award,
   BarChart3,
@@ -61,7 +61,7 @@ function getNavItems(user) {
 }
 
 export default function AppShell({ children, onOpenJoinTest }) {
-  const { user, logout, runnerConfigured } = useAuth();
+  const { user, logout, runnerConfigured, sessionMode } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -134,7 +134,11 @@ export default function AppShell({ children, onOpenJoinTest }) {
   async function handleLogout() {
     setProfileOpen(false);
     await logout();
-    navigate("/");
+    navigate("/login", { replace: true });
+  }
+
+  if (user?.must_change_password && location.pathname !== "/change-password") {
+    return <Navigate to="/change-password" replace />;
   }
 
   const notifications = [];
@@ -332,10 +336,15 @@ export default function AppShell({ children, onOpenJoinTest }) {
                       <div style={{ fontSize: "0.78rem", color: "var(--cz-text-muted)" }}>
                         {user.email}
                       </div>
-                      <span className="cz-badge cz-badge-info" style={{ marginTop: 6, textTransform: "capitalize" }}>
-                        {user.role}
-                        {user.role === "faculty" && user.faculty_status ? ` · ${user.faculty_status}` : ""}
-                      </span>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                        <span className="cz-badge cz-badge-info" style={{ textTransform: "capitalize" }}>
+                          {user.role}
+                          {user.role === "faculty" && user.faculty_status ? ` · ${user.faculty_status}` : ""}
+                        </span>
+                        {sessionMode === "tab_header" && (
+                          <span className="cz-badge cz-badge-warning">Tab-isolated</span>
+                        )}
+                      </div>
                     </div>
                     <Link to="/settings" className="cz-popover-item" onClick={() => setProfileOpen(false)}>
                       <Settings size={15} /> Profile & Settings

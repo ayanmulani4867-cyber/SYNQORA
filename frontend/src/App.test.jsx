@@ -1,3 +1,4 @@
+import { Route, Routes, useLocation } from "react-router-dom";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi, beforeEach } from "vitest";
@@ -5,9 +6,15 @@ import App from "./App.jsx";
 import { InlineCodeText, RoleGuard } from "./components/UiHelpers.jsx";
 import { AuthProvider } from "./context/AuthContext.jsx";
 
+function LoginProbe() {
+  const location = useLocation();
+  return <div>Login Redirected: {location.pathname}{location.search}</div>;
+}
+
 describe("SYNQORA dashboard shell & polish tests", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    window.sessionStorage.clear();
     vi.stubGlobal(
       "fetch",
       vi.fn((url) => {
@@ -81,18 +88,26 @@ describe("SYNQORA dashboard shell & polish tests", () => {
     expect(screen.queryByText(/`Main`/)).not.toBeInTheDocument();
   });
 
-  it("shows sign-in guard card when unauthenticated user visits a protected route", async () => {
+  it("redirects unauthenticated user to /login?next=... when visiting a protected route", async () => {
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/admin/users?tab=active"]}>
         <AuthProvider>
-          <RoleGuard roles={["admin"]}>
-            <div>Secret Admin Panel</div>
-          </RoleGuard>
+          <Routes>
+            <Route path="/login" element={<LoginProbe />} />
+            <Route
+              path="/admin/users"
+              element={
+                <RoleGuard roles={["admin"]}>
+                  <div>Secret Admin Panel</div>
+                </RoleGuard>
+              }
+            />
+          </Routes>
         </AuthProvider>
       </MemoryRouter>
     );
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: /Sign in required/i })).toBeInTheDocument();
+      expect(screen.getByText(/Login Redirected: \/login\?next=%2Fadmin%2Fusers%3Ftab%3Dactive/i)).toBeInTheDocument();
     });
     expect(screen.queryByText(/Secret Admin Panel/i)).not.toBeInTheDocument();
   });

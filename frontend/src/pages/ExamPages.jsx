@@ -2,19 +2,28 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Clock, ShieldAlert } from "lucide-react";
 import { apiRequest, formatDateTime } from "../api.js";
+import { useAuth } from "../context/AuthContext.jsx";
 import { ConfirmModal, InlineCodeText, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
 
 const MonacoEditor = lazy(() => import("@monaco-editor/react"));
 
 export function StudentTestsPage({ onOpenJoinTest }) {
+  const { user, loading: authLoading } = useAuth();
   const toast = useToast();
   const [tests, setTests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [batchCode, setBatchCode] = useState("");
   const [error, setError] = useState("");
 
-  async function load() {
+  const load = useCallback(async () => {
+    if (!user) {
+      setTests([]);
+      setError("");
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setError("");
     try {
       const res = await apiRequest("/api/tests?scope=mine");
       setTests(res.items || []);
@@ -23,9 +32,12 @@ export function StudentTestsPage({ onOpenJoinTest }) {
     } finally {
       setLoading(false);
     }
-  }
+  }, [user]);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (authLoading) return;
+    load();
+  }, [authLoading, load]);
 
   async function joinBatch(e) {
     e.preventDefault();
@@ -44,19 +56,29 @@ export function StudentTestsPage({ onOpenJoinTest }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
         <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>Tests & Rooms</h1>
-        <button type="button" className="cz-btn cz-btn-primary" onClick={onOpenJoinTest}>Join Test by 6-Digit Code</button>
+        {user ? (
+          <button type="button" className="cz-btn cz-btn-primary" onClick={onOpenJoinTest}>Join Test by 6-Digit Code</button>
+        ) : (
+          <Link to="/login?next=%2Ftests" className="cz-btn cz-btn-primary">Sign In to Join Tests</Link>
+        )}
       </div>
       {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
-      <form className="cz-card" style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={joinBatch}>
-        <div className="cz-field" style={{ flex: "1 1 240px" }}>
-          <label htmlFor="join-batch-code">Reusable Batch Invite Code</label>
-          <input id="join-batch-code" className="cz-input" placeholder="CZB-XXXXXX" value={batchCode} onChange={(e) => setBatchCode(e.target.value)} required />
-        </div>
-        <button type="submit" className="cz-btn cz-btn-secondary">Enroll in Batch</button>
-      </form>
+      {user ? (
+        <form className="cz-card" style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }} onSubmit={joinBatch}>
+          <div className="cz-field" style={{ flex: "1 1 240px" }}>
+            <label htmlFor="join-batch-code">Reusable Batch Invite Code</label>
+            <input id="join-batch-code" className="cz-input" placeholder="CZB-XXXXXX" value={batchCode} onChange={(e) => setBatchCode(e.target.value)} required />
+          </div>
+          <button type="submit" className="cz-btn cz-btn-secondary">Enroll in Batch</button>
+        </form>
+      ) : null}
       <section className="cz-card">
-        {loading ? (
+        {authLoading || loading ? (
           <SkeletonRows count={3} />
+        ) : !user ? (
+          <div className="cz-empty">
+            Sign in to view your enrolled classroom tests and join rooms with a 6-digit code.
+          </div>
         ) : tests.length === 0 ? (
           <div className="cz-empty">No joined or open tests yet.</div>
         ) : (
@@ -214,6 +236,7 @@ export function TestLobbyPage() {
 
 export function StrictExamPage() {
   const { testId } = useParams();
+  const navigate = useNavigate();
   const [attempt, setAttempt] = useState(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const [answers, setAnswers] = useState({});
@@ -259,6 +282,10 @@ export function StrictExamPage() {
         }
       } catch (err) {
         if (!active) return;
+        if (err.status === 401) {
+          navigate(`/login?next=${encodeURIComponent(`/exam/${testId}`)}`, { replace: true });
+          return;
+        }
         if (err.data?.receipt) {
           finalizedRef.current = true;
           setReceipt(err.data.receipt);
@@ -273,7 +300,7 @@ export function StrictExamPage() {
       active = false;
       Object.values(saveTimersRef.current).forEach(clearTimeout);
     };
-  }, [testId]);
+  }, [testId, navigate]);
 
   const sendStrictEvent = useCallback(
     async (eventType) => {

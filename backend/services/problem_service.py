@@ -463,7 +463,16 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
     docs = list(db.problems.find(query).sort("updated_at", -1).skip(skip).limit(limit))
     include_owner = is_approved_faculty_or_admin(actor) and scope in {"mine", "bank"}
 
-    topics_query = {"visibility": "public", "status": "published"} if scope == "public" else {}
+    if scope == "public":
+        topics_query: dict[str, Any] = {"visibility": "public", "status": "published"}
+    elif actor and actor.get("role") == "admin":
+        topics_query = {}
+    elif scope == "mine" and actor:
+        topics_query = {"owner_id": actor["_id"]}
+    elif actor:
+        topics_query = {"$or": [{"owner_id": actor["_id"]}, {"visibility": "public", "status": "published"}]}
+    else:
+        topics_query = {"visibility": "public", "status": "published"}
     topics = sorted(t for t in db.problems.distinct("topic", topics_query) if t)
 
     return {

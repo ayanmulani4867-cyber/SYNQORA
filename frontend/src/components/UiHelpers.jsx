@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { AlertCircle, CheckCircle2, Info, Lock, ShieldAlert, X } from "lucide-react";
+import { Link, Navigate, useLocation } from "react-router-dom";
+import { AlertCircle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 
 /* ── Toast Notification System ── */
@@ -252,6 +252,7 @@ export function InlineCodeText({ text }) {
 /* ── Role & Auth Route Guard ── */
 export function RoleGuard({ roles, requireApprovedFaculty = false, children }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -262,19 +263,12 @@ export function RoleGuard({ roles, requireApprovedFaculty = false, children }) {
   }
 
   if (!user) {
-    return (
-      <section className="cz-card cz-guard-card">
-        <span className="cz-guard-icon" aria-hidden="true"><Lock size={24} /></span>
-        <h1 style={{ fontSize: "1.3rem", fontWeight: 700 }}>Sign in required</h1>
-        <p style={{ color: "var(--cz-text-secondary)", maxWidth: 420 }}>
-          Sign in with a verified SYNQORA account to access this page.
-        </p>
-        <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
-          <Link to="/login" className="cz-btn cz-btn-primary">Sign In</Link>
-          <Link to="/" className="cz-btn cz-btn-secondary">Back to Dashboard</Link>
-        </div>
-      </section>
-    );
+    const next = encodeURIComponent(`${location.pathname}${location.search}`);
+    return <Navigate to={`/login?next=${next}`} replace />;
+  }
+
+  if (user.must_change_password && location.pathname !== "/change-password") {
+    return <Navigate to="/change-password" replace />;
   }
 
   if (roles && !roles.includes(user.role)) {

@@ -48,6 +48,8 @@ function StudentDashboard({ user, onOpenJoinTest }) {
     async function load() {
       setLoading(true);
       setError("");
+      setData(null);
+      setPublicProblems([]);
       try {
         if (user) {
           const dash = await apiRequest("/api/dashboard/student");
@@ -66,7 +68,7 @@ function StudentDashboard({ user, onOpenJoinTest }) {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user?.id]);
 
   const metrics = data?.metrics || {
     problems_solved: 0,

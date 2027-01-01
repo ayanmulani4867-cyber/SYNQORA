@@ -150,8 +150,13 @@ def check_rate_limit(bucket: str, limit: int, window_seconds: int) -> tuple[bool
         return True, 0
 
 
-def create_session(user_doc: dict[str, Any]) -> dict[str, Any]:
-    """Create an opaque server-side session stored hashed in MongoDB and cached in Redis."""
+def create_session(user_doc: dict[str, Any], transport: str = "cookie") -> dict[str, Any]:
+    """Create an opaque server-side session stored hashed in MongoDB and cached in Redis.
+
+    `transport` is strictly 'cookie' (HttpOnly cookie) or 'tab_header' (per-tab isolated header).
+    """
+    if transport not in {"cookie", "tab_header"}:
+        transport = "cookie"
     db = get_db()
     ttl = int(current_app.config.get("SESSION_TTL_SECONDS", 28800))
     now = utcnow()
@@ -165,6 +170,7 @@ def create_session(user_doc: dict[str, Any]) -> dict[str, Any]:
         "token_hash": token_hash,
         "user_id": user_doc["_id"],
         "csrf_token": csrf_token,
+        "transport": transport,
         "created_at": now,
         "last_seen_at": now,
         "expires_at": expires_at,
@@ -181,6 +187,7 @@ def create_session(user_doc: dict[str, Any]) -> dict[str, Any]:
             mapping={
                 "user_id": str(user_doc["_id"]),
                 "csrf_token": csrf_token,
+                "transport": transport,
                 "expires_at": expires_at.isoformat(),
             },
         )
@@ -192,6 +199,7 @@ def create_session(user_doc: dict[str, Any]) -> dict[str, Any]:
         "raw_token": raw_token,
         "token_hash": token_hash,
         "csrf_token": csrf_token,
+        "transport": transport,
         "expires_at": expires_at,
         "ttl": ttl,
     }
@@ -201,6 +209,12 @@ def revoke_session_by_token(raw_token: str | None) -> None:
     if not raw_token:
         return
     token_hash = sha256_hex(raw_token)
+    revoke_session_by_hash(token_hash)
+
+
+def revoke_session_by_hash(token_hash: str | None) -> None:
+    if not token_hash:
+        return
     db = get_db()
     db.sessions.update_one(
         {"token_hash": token_hash},
@@ -212,14 +226,14 @@ def revoke_session_by_token(raw_token: str | None) -> None:
         pass
 
 
-def revoke_all_user_sessions(user_id: ObjectId) -> int:
+def revoke_all_user_sessions(user_id: ObjectId, except_token_hash: str | None = None) -> int:
     db = get_db()
-    hashes = [
-        doc["token_hash"]
-        for doc in db.sessions.find({"user_id": user_id, "revoked": {"$ne": True}}, {"token_hash": 1})
-    ]
+    query: dict[str, Any] = {"user_id": user_id, "revoked": {"$ne": True}}
+    if except_token_hash:
+        query["token_hash"] = {"$ne": except_token_hash}
+    hashes = [doc["token_hash"] for doc in db.sessions.find(query, {"token_hash": 1})]
     res = db.sessions.update_many(
-        {"user_id": user_id, "revoked": {"$ne": True}},
+        query,
         {"$set": {"revoked": True, "revoked_at": utcnow()}},
     )
     if hashes:
@@ -260,17 +274,31 @@ def set_session_cookies(response, raw_token: str, csrf_token: str, ttl: int):
 def clear_session_cookies(response):
     cookie_name = current_app.config["SESSION_COOKIE_NAME"]
     csrf_cookie = current_app.config["CSRF_COOKIE_NAME"]
-    response.delete_cookie(cookie_name, path="/")
-    response.delete_cookie(csrf_cookie, path="/")
+    secure = bool(current_app.config.get("COOKIE_SECURE", False)) or request.is_secure
+    response.delete_cookie(cookie_name, path="/", samesite="Lax", secure=secure, httponly=True)
+    response.delete_cookie(csrf_cookie, path="/", samesite="Lax", secure=secure, httponly=False)
     return response
 
 
 def load_authenticated_context() -> None:
-    """Resolve current user & session from opaque HttpOnly cookie."""
+    """Resolve current user & session strictly from either isolated tab header OR HttpOnly cookie.
+
+    When the isolated tab session header is present, NEVER fall back to the shared browser cookie.
+    """
     g.current_user = None
     g.current_session = None
+    g.session_mode = "cookie"
 
-    raw_token = request.cookies.get(current_app.config["SESSION_COOKIE_NAME"])
+    header_name = current_app.config.get("TAB_SESSION_HEADER", "X-Synqora-Session")
+    if header_name in request.headers:
+        raw_token = (request.headers.get(header_name) or "").strip()
+        expected_transport = "tab_header"
+        g.session_mode = "tab_header"
+    else:
+        raw_token = request.cookies.get(current_app.config["SESSION_COOKIE_NAME"])
+        expected_transport = "cookie"
+        g.session_mode = "cookie"
+
     if not raw_token:
         return
 
@@ -283,15 +311,17 @@ def load_authenticated_context() -> None:
     if not session_doc:
         return
 
+    # Enforce strict transport separation: cookie tokens cannot be used as tab headers and vice versa.
+    sess_transport = session_doc.get("transport") or "cookie"
+    if sess_transport != expected_transport:
+        return
+
     expires_at = session_doc.get("expires_at")
     if expires_at is not None:
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
         if expires_at <= now:
-            db.sessions.update_one(
-                {"_id": session_doc["_id"]},
-                {"$set": {"revoked": True, "revoked_at": now}},
-            )
+            revoke_session_by_hash(token_hash)
             return
 
     user_doc = db.users.find_one({"_id": session_doc["user_id"]})
@@ -331,6 +361,7 @@ def public_user(user_doc: dict[str, Any]) -> dict[str, Any]:
         "faculty_status": user_doc.get("faculty_status"),
         "status": user_doc.get("status", "active"),
         "email_verified": bool(user_doc.get("email_verified", False)),
+        "must_change_password": bool(user_doc.get("must_change_password", False)),
         "prn": user_doc.get("prn") or "",
         "roll_number": user_doc.get("roll_number") or "",
         "department": user_doc.get("department") or "",

@@ -90,3 +90,12 @@ def register_cli(app) -> None:
             click.echo(f"Seeded '{result['title']}' (id={result['problem_id']}).")
         else:
             click.echo(f"Already present: '{result['title']}' (id={result['problem_id']}).")
+
+    @app.cli.command("bootstrap-admin")
+    def bootstrap_admin_cmd():
+        """Idempotently provision the initial admin account from BOOTSTRAP_ADMIN_* env vars."""
+        from backend.services.auth_service import ensure_bootstrap_admin
+        db = get_db()
+        ensure_indexes(db)
+        res = ensure_bootstrap_admin(db, current_app.config)
+        click.echo(f"bootstrap-admin result: created={res['created']} reason={res['reason']}")

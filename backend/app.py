@@ -45,17 +45,29 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     app.extensions["mongo_db"] = mongo_client[app.config["MONGO_DB"]]
     app.extensions["redis_client"] = redis_client
 
-    # Best-effort index initialization at startup (skipped silently if DB temporarily unreachable).
+    # Best-effort index initialization & env-driven bootstrap admin (skipped silently if DB temporarily unreachable).
     try:
         ensure_indexes(app.extensions["mongo_db"])
+        from backend.services.auth_service import ensure_bootstrap_admin
+        boot = ensure_bootstrap_admin(app.extensions["mongo_db"], app.config)
+        if boot.get("created"):
+            app.logger.info("Initial bootstrap administrator account created (password change required on first login).")
     except Exception:
-        app.logger.warning("MongoDB unreachable during startup; indexes will be created on first init.")
+        app.logger.warning("MongoDB unreachable during startup; indexes/bootstrap deferred.")
+
+    _PW_CHANGE_ALLOWLIST = {
+        "/api/auth/me",
+        "/api/auth/csrf",
+        "/api/auth/logout",
+        "/api/auth/login",
+        "/api/auth/change-password",
+    }
 
     # Auth & CSRF middleware
     @app.before_request
     def _auth_and_csrf():
         # Skip DB lookup for non-API static assets and liveness/readiness checks.
-        from flask import request as req
+        from flask import g, request as req
         if not req.path.startswith("/api/") or req.path in {"/api/health", "/api/ready"}:
             return None
         load_authenticated_context()
@@ -63,6 +75,21 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         if csrf_err is not None:
             body, status = csrf_err
             return jsonify(body), status
+        # Enforce mandatory initial password change server-side across all protected APIs.
+        if (
+            g.current_user is not None
+            and g.current_user.get("must_change_password")
+            and req.path not in _PW_CHANGE_ALLOWLIST
+        ):
+            return (
+                jsonify(
+                    {
+                        "error": "Password change required before accessing SYNQORA.",
+                        "code": "password_change_required",
+                    }
+                ),
+                403,
+            )
         return None
 
     # Register blueprints
@@ -115,10 +142,18 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     @app.after_request
     def _security_headers(response):
+        from flask import request as req
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if req.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store, private"
+            response.headers["Pragma"] = "no-cache"
+            vary_existing = response.headers.get("Vary", "")
+            vary_parts = {p.strip() for p in vary_existing.split(",") if p.strip()}
+            vary_parts.update({"Cookie", app.config.get("TAB_SESSION_HEADER", "X-Synqora-Session")})
+            response.headers["Vary"] = ", ".join(sorted(vary_parts))
         if app.config.get("COOKIE_SECURE"):
             response.headers.setdefault(
                 "Strict-Transport-Security", "max-age=31536000; includeSubDomains"

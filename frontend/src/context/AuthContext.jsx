@@ -1,51 +1,268 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { apiRequest, setCsrfToken } from "../api.js";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  apiRequest,
+  bumpAuthEpoch,
+  getAuthEpoch,
+  getSessionMode,
+  getTabSessionToken,
+  setAuthEventHandler,
+  setCsrfToken,
+  setTabSessionToken,
+} from "../api.js";
 
 const AuthContext = createContext(null);
+const AUTH_CHANNEL_NAME = "synqora_auth";
 
 export function AuthProvider({ children }) {
-  const [state, setState] = useState({ loading: true, user: null, runnerConfigured: false });
+  const [state, setState] = useState({
+    loading: true,
+    user: null,
+    sessionMode: getSessionMode(),
+    runnerConfigured: false,
+  });
+  const inFlightRef = useRef(null);
+  const channelRef = useRef(null);
 
-  const refreshMe = useCallback(async () => {
+  const broadcastCookieChange = useCallback(() => {
     try {
-      const [me, ready] = await Promise.all([
-        apiRequest("/api/auth/me"),
-        fetch("/api/ready").then((r) => r.json()).catch(() => ({ runner_configured: false })),
-      ]);
-      if (me.csrf_token) setCsrfToken(me.csrf_token);
-      setState({
-        loading: false,
-        user: me.authenticated ? me.user : null,
-        runnerConfigured: Boolean(ready.runner_configured),
-      });
+      channelRef.current?.postMessage({ type: "auth_changed", mode: "cookie", ts: Date.now() });
     } catch {
-      setState({ loading: false, user: null, runnerConfigured: false });
+      // Ignore BroadcastChannel errors on unsupported environments.
     }
   }, []);
 
+  const refreshMe = useCallback(async ({ force = false } = {}) => {
+    if (inFlightRef.current && !force) {
+      return inFlightRef.current.promise;
+    }
+    const startEpoch = bumpAuthEpoch();
+    const currentMode = getSessionMode();
+
+    const task = (async () => {
+      try {
+        const [me, ready] = await Promise.all([
+          apiRequest("/api/auth/me", { authEpoch: startEpoch }),
+          fetch("/api/ready", { cache: "no-store" })
+            .then((r) => r.json())
+            .catch(() => ({ runner_configured: false })),
+        ]);
+        // Drop stale response if login/logout/another refresh superseded this request.
+        if (startEpoch !== getAuthEpoch()) {
+          return null;
+        }
+        if (me.authenticated && me.csrf_token) {
+          setCsrfToken(me.csrf_token);
+        } else if (!me.authenticated) {
+          setCsrfToken("");
+          // If an isolated tab token expired/was revoked, drop it cleanly without falling back to cookie.
+          if (currentMode === "tab_header") {
+            setTabSessionToken("");
+          }
+        }
+        const nextUser = me.authenticated ? me.user : null;
+        setState({
+          loading: false,
+          user: nextUser,
+          sessionMode: me.authenticated ? me.session_mode || currentMode : getSessionMode(),
+          runnerConfigured: Boolean(ready.runner_configured),
+        });
+        return nextUser;
+      } catch {
+        if (startEpoch === getAuthEpoch()) {
+          setCsrfToken("");
+          setState({
+            loading: false,
+            user: null,
+            sessionMode: getSessionMode(),
+            runnerConfigured: false,
+          });
+        }
+        return null;
+      } finally {
+        if (inFlightRef.current?.epoch === startEpoch) {
+          inFlightRef.current = null;
+        }
+      }
+    })();
+
+    inFlightRef.current = { epoch: startEpoch, promise: task };
+    return task;
+  }, []);
+
   useEffect(() => {
-    apiRequest("/api/auth/csrf").catch(() => null);
-    refreshMe();
+    let bc = null;
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      bc = new BroadcastChannel(AUTH_CHANNEL_NAME);
+      bc.onmessage = (event) => {
+        // Isolated tabs ignore shared-cookie broadcasts from other tabs completely.
+        if (getTabSessionToken()) return;
+        if (event?.data?.type === "auth_changed" && event?.data?.mode === "cookie") {
+          refreshMe({ force: true });
+        }
+      };
+      channelRef.current = bc;
+    }
+
+    setAuthEventHandler(({ status, code }) => {
+      if (status === 401 && code === "auth_required") {
+        setCsrfToken("");
+        if (getTabSessionToken()) {
+          setTabSessionToken("");
+        }
+        setState((prev) => (prev.user ? { ...prev, user: null, loading: false, sessionMode: getSessionMode() } : prev));
+      } else if (status === 403 && code === "password_change_required") {
+        refreshMe({ force: true });
+      }
+    });
+
+    // Ensure /api/auth/me runs deterministically before initializing unauth CSRF (avoids mount race).
+    refreshMe({ force: true }).then((u) => {
+      if (!u && !getTabSessionToken()) {
+        apiRequest("/api/auth/csrf", { skipCsrfUpdate: false }).catch(() => null);
+      }
+    });
+
+    // Re-verify shared cookie session when user returns to a normal tab.
+    function onFocus() {
+      if (!getTabSessionToken()) {
+        refreshMe();
+      }
+    }
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      setAuthEventHandler(null);
+      if (bc) bc.close();
+      channelRef.current = null;
+    };
   }, [refreshMe]);
 
-  const login = useCallback(async (identifier, password) => {
-    const res = await apiRequest("/api/auth/login", {
-      method: "POST",
-      body: { identifier, password },
-    });
-    if (res.csrf_token) setCsrfToken(res.csrf_token);
-    setState((prev) => ({ ...prev, user: res.user }));
-    return res.user;
-  }, []);
+  const login = useCallback(
+    async (identifier, password, { isolated = false } = {}) => {
+      const epoch = bumpAuthEpoch();
+      inFlightRef.current = null;
+
+      // Ensure cookie-mode login holds the latest CSRF token in case another tab rotated it.
+      if (!isolated) {
+        try {
+          const csrfRes = await apiRequest("/api/auth/csrf", { authEpoch: epoch, skipTabSession: true });
+          if (csrfRes?.csrf_token) setCsrfToken(csrfRes.csrf_token);
+        } catch {
+          // Proceed; server will respond cleanly if CSRF check fails.
+        }
+      }
+
+      const sendLogin = () =>
+        apiRequest("/api/auth/login", {
+          method: "POST",
+          body: { identifier, password, isolated },
+          authEpoch: epoch,
+          skipTabSession: !isolated,
+          omitCredentials: isolated,
+        });
+
+      let res;
+      try {
+        res = await sendLogin();
+      } catch (err) {
+        // Retry once after refreshing CSRF if a concurrent tab changed the cookie session right before submit.
+        if (err.status === 403 && err.code === "csrf_invalid" && !isolated) {
+          const csrfRes = await apiRequest("/api/auth/csrf", { authEpoch: epoch, skipTabSession: true });
+          if (csrfRes?.csrf_token) setCsrfToken(csrfRes.csrf_token);
+          res = await sendLogin();
+        } else {
+          throw err;
+        }
+      }
+
+      if (epoch !== getAuthEpoch()) {
+        return res.user;
+      }
+      if (isolated && res.session_token) {
+        setTabSessionToken(res.session_token);
+        setCsrfToken(res.csrf_token || "");
+        setState((prev) => ({
+          ...prev,
+          loading: false,
+          user: res.user,
+          sessionMode: "tab_header",
+        }));
+      } else {
+        setTabSessionToken("");
+        setCsrfToken(res.csrf_token || "");
+        setState((prev) => ({
+          ...prev,
+          loading: false,
+          user: res.user,
+          sessionMode: "cookie",
+        }));
+        broadcastCookieChange();
+      }
+      return res.user;
+    },
+    [broadcastCookieChange]
+  );
 
   const logout = useCallback(async () => {
-    await apiRequest("/api/auth/logout", { method: "POST" }).catch(() => null);
+    const epoch = bumpAuthEpoch();
+    inFlightRef.current = null;
+    const wasIsolated = Boolean(getTabSessionToken());
+    try {
+      await apiRequest("/api/auth/logout", { method: "POST", authEpoch: epoch });
+    } catch {
+      // Clear local session state cleanly even if token already expired on the server.
+    }
+    if (epoch !== getAuthEpoch()) {
+      return;
+    }
+    if (wasIsolated) {
+      setTabSessionToken("");
+    }
     setCsrfToken("");
-    setState((prev) => ({ ...prev, user: null }));
-  }, []);
+    setState((prev) => ({
+      ...prev,
+      loading: false,
+      user: null,
+      sessionMode: getSessionMode(),
+    }));
+    if (!wasIsolated) {
+      broadcastCookieChange();
+    }
+  }, [broadcastCookieChange]);
+
+  const changePassword = useCallback(
+    async (currentPassword, newPassword) => {
+      const epoch = bumpAuthEpoch();
+      inFlightRef.current = null;
+      const res = await apiRequest("/api/auth/change-password", {
+        method: "POST",
+        body: { current_password: currentPassword, new_password: newPassword },
+        authEpoch: epoch,
+      });
+      if (epoch !== getAuthEpoch()) {
+        return res.user;
+      }
+      if (res.session_mode === "tab_header" && res.session_token) {
+        setTabSessionToken(res.session_token);
+      }
+      if (res.csrf_token) setCsrfToken(res.csrf_token);
+      setState((prev) => ({
+        ...prev,
+        loading: false,
+        user: res.user,
+        sessionMode: res.session_mode || prev.sessionMode,
+      }));
+      if (res.session_mode !== "tab_header") {
+        broadcastCookieChange();
+      }
+      return res.user;
+    },
+    [broadcastCookieChange]
+  );
 
   return (
-    <AuthContext.Provider value={{ ...state, refreshMe, login, logout }}>
+    <AuthContext.Provider value={{ ...state, refreshMe, login, logout, changePassword }}>
       {children}
     </AuthContext.Provider>
   );
