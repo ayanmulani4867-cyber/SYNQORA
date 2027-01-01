@@ -547,6 +547,23 @@ export default function PracticeWorkspace() {
         normalizeSampleOutput(problem.sample_cases[matchedSampleIdx].output, problem.checker_mode)
       : null;
 
+  let sampleDiffHint = "";
+  if (matchedSampleIdx >= 0 && matchedSamplePass === false) {
+    const actualNorm = normalizeSampleOutput(consoleOut.stdout, problem.checker_mode);
+    const expectedNorm = normalizeSampleOutput(problem.sample_cases[matchedSampleIdx].output, problem.checker_mode);
+    if (!actualNorm.trim()) {
+      sampleDiffHint = "Your program produced no output. Make sure you print the final answer to stdout.";
+    } else if (actualNorm.trim() === expectedNorm.trim() || actualNorm.replace(/\s+/g, " ").trim() === expectedNorm.replace(/\s+/g, " ").trim()) {
+      sampleDiffHint = "Whitespace mismatch: remove extra spaces, trailing spaces, or blank lines.";
+    } else if (actualNorm.toLowerCase().trim() === expectedNorm.toLowerCase().trim()) {
+      sampleDiffHint = "Letter-case mismatch: match exact uppercase/lowercase spelling.";
+    } else if (expectedNorm.trim() && actualNorm.includes(expectedNorm.trim())) {
+      sampleDiffHint = "Extra text printed: output ONLY the answer (avoid prompt strings in input() or labels like 'Sum =').";
+    } else {
+      sampleDiffHint = "Output does not match the sample's expected output. Check your logic and output format.";
+    }
+  }
+
   const submissionScorePct = subResult
     ? typeof subResult.score_percent === "number"
       ? subResult.score_percent
@@ -924,6 +941,18 @@ export default function PracticeWorkspace() {
                         {consoleOut.message}
                       </div>
                     )}
+
+                    {matchedSampleIdx >= 0 && matchedSamplePass === false && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4 }}>
+                        <div>
+                          <strong style={{ fontSize: "0.78rem" }}>Expected (Sample {matchedSampleIdx + 1}):</strong>
+                          <pre className="cz-console-pre">{problem.sample_cases[matchedSampleIdx].output}</pre>
+                        </div>
+                        <div style={{ fontSize: "0.8rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-warning)" }}>
+                          {sampleDiffHint}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -965,6 +994,12 @@ export default function PracticeWorkspace() {
                       <div>
                         <strong style={{ fontSize: "0.78rem", color: "var(--cz-danger)" }}>Compiler Output:</strong>
                         <pre className="cz-console-pre error">{subResult.compile_error_summary}</pre>
+                      </div>
+                    )}
+
+                    {subResult.verdict === "wrong_answer" && (
+                      <div style={{ fontSize: "0.8rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-text-secondary)" }}>
+                        Output did not match expected output on {subResult.total_count - subResult.passed_count} test case(s). Print only the answer (no prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>), check edge cases (0, negatives, large values), and avoid extra spaces or blank lines.
                       </div>
                     )}
 

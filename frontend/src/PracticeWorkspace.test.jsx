@@ -336,4 +336,56 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
     await waitFor(() => expect(screen.getByText(/Score: 100% \(3 \/ 3 passed\)/i)).toBeInTheDocument());
     expect(pollCalls).toBe(0);
   });
+
+  it("shows Expected output and extra-text hint when Run output differs from sample", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url, init = {}) => {
+        const u = String(url);
+        const method = (init.method || "GET").toUpperCase();
+        if (u.includes("/api/auth/me")) {
+          return jsonResp({
+            authenticated: true,
+            csrf_token: "csrf-1",
+            user: { id: "u1", username: "student1", role: "student", display_name: "Student 1" },
+          });
+        }
+        if (u.includes("/api/ready")) {
+          return jsonResp({ status: "ready", runner_configured: true, runner_provider: "onlinecompiler", worker_online: true });
+        }
+        if (u.includes(`/api/problems/${SAMPLE_PROBLEM.id}`)) {
+          return jsonResp({ problem: SAMPLE_PROBLEM });
+        }
+        if (u.includes("/api/drafts")) {
+          return jsonResp({ draft: { source: "", revision: 0 } });
+        }
+        if (u === "/api/runs" && method === "POST") {
+          return jsonResp({
+            sync: true,
+            job_id: "diff-run-1",
+            run: {
+              id: "diff-run-1",
+              status: "completed",
+              outcome: "ok",
+              stdout: "Sum = 30\n",
+              stderr: "",
+              compile_output: "",
+              message: "",
+              runtime_ms: 10,
+              memory_kb: 8000,
+            },
+          });
+        }
+        return jsonResp({});
+      })
+    );
+
+    renderWorkspace();
+    const editor = await screen.findByLabelText(/Mock Monaco editor/i);
+    fireEvent.change(editor, { target: { value: 'a,b=map(int,input().split())\nprint("Sum =", a+b)' } });
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    await waitFor(() => expect(screen.getByText(/Differs from Sample 1/i)).toBeInTheDocument());
+    expect(screen.getByText(/Expected \(Sample 1\):/i)).toBeInTheDocument();
+    expect(screen.getByText(/Extra text printed: output ONLY the answer/i)).toBeInTheDocument();
+  });
 });
