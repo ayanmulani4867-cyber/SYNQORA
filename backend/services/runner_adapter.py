@@ -9,15 +9,36 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
+from requests.adapters import HTTPAdapter
 
 logger = logging.getLogger("synqora.runner")
 
 MAX_OUTPUT_CHARS = 16384
+
+# Thread-local keep-alive HTTP session pool reuses TCP+TLS sockets across runs and
+# parallel test-case executions (eliminates ~200-500ms handshake per request).
+_THREAD_LOCAL = threading.local()
+
+
+def _get_pooled_session(pool_key: str) -> requests.Session:
+    sessions: dict[str, requests.Session] | None = getattr(_THREAD_LOCAL, "sessions", None)
+    if sessions is None:
+        sessions = {}
+        _THREAD_LOCAL.sessions = sessions
+    sess = sessions.get(pool_key)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=0)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        sessions[pool_key] = sess
+    return sess
 
 
 class RunnerUnavailableError(RuntimeError):
@@ -138,7 +159,22 @@ class RunnerAdapter:
         self.timeout_seconds = float(timeout_seconds)
         self.max_poll_attempts = int(max_poll_attempts)
         self.poll_interval_seconds = float(poll_interval_seconds)
-        self._session = session or requests.Session()
+        self._owns_session = session is not None
+        self._custom_session = session
+        self._pool_key = f"judge0:{self.runner_url}"
+        self._language_cache: dict[str, dict[str, Any]] | None = None
+        self._cache_ts: float = 0.0
+
+    @property
+    def _session(self) -> requests.Session:
+        if self._custom_session is not None:
+            return self._custom_session
+        return _get_pooled_session(self._pool_key)
+
+    @_session.setter
+    def _session(self, value: requests.Session) -> None:
+        self._custom_session = value
+        self._owns_session = True
         self._language_cache: dict[str, dict[str, Any]] | None = None
         self._cache_ts: float = 0.0
 
@@ -358,10 +394,9 @@ class RunnerAdapter:
         }
 
     def close(self) -> None:
-        try:
-            self._session.close()
-        except Exception:
-            pass
+        # Shared thread-local keep-alive sessions stay warm across requests.
+        if self._custom_session is not None and self._owns_session:
+            return
 
     def execute(
         self,
@@ -412,13 +447,22 @@ class OnlineCompilerAdapter:
             }
         )
         self.timeout_seconds = max(10.0, float(timeout_seconds))
-        self._session = session or requests.Session()
+        self._custom_session = session
+        self._pool_key = f"onlinecompiler:{self.api_url}"
+
+    @property
+    def _session(self) -> requests.Session:
+        if self._custom_session is not None:
+            return self._custom_session
+        return _get_pooled_session(self._pool_key)
+
+    @_session.setter
+    def _session(self, value: requests.Session) -> None:
+        self._custom_session = value
 
     def close(self) -> None:
-        try:
-            self._session.close()
-        except Exception:
-            pass
+        # Shared thread-local keep-alive sessions stay warm across requests.
+        pass
 
     @property
     def is_configured(self) -> bool:
@@ -558,10 +602,9 @@ class OnlineCompilerAdapter:
         }
 
     def close(self) -> None:
-        try:
-            self._session.close()
-        except Exception:
-            pass
+        # Shared thread-local keep-alive sessions stay warm across requests.
+        if self._custom_session is not None and self._owns_session:
+            return
 
     def execute(
         self,

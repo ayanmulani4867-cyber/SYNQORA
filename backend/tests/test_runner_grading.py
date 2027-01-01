@@ -318,3 +318,105 @@ def test_practice_run_and_submission_verdicts_permanent_fail_and_poison_pill(app
     assert "worker_online" in ready
     assert "test-key" not in str(ready)
     assert owner["_id"] is not None
+
+
+def test_sync_fast_path_parallel_grading_and_keepalive_pool(app):
+    import threading
+    import time
+
+    with app.app_context():
+        seeded = seed_sum_of_two_integers()
+    pid = seeded["problem_id"]
+    make_user(app, "fast@example.com", "fast_u")
+    c, h = login_client(app, "fast@example.com")
+    db = app.extensions["mongo_db"]
+
+    # 1. Verify parallel grade_against_cases runs cases 1..N-1 concurrently & fails fast on CE
+    call_count = {"n": 0}
+    lock = threading.Lock()
+
+    class _SlowAdder:
+        is_configured = True
+
+        def execute(self, language, source_code, stdin, time_limit_ms, memory_limit_mb):
+            with lock:
+                call_count["n"] += 1
+            if "CE" in source_code:
+                return {"outcome": "compile_error", "stdout": "", "stderr": "", "compile_output": "syntax err", "message": "", "runtime_ms": 5, "memory_kb": 0}
+            time.sleep(0.15)
+            a, b = map(int, stdin.strip().split())
+            return {"outcome": "ok", "stdout": f"{a + b}\n", "stderr": "", "compile_output": "", "message": "", "runtime_ms": 150, "memory_kb": 1000}
+
+    cases = [
+        {"input": "1 2\n", "expected_output": "3"},
+        {"input": "3 4\n", "expected_output": "7"},
+        {"input": "5 6\n", "expected_output": "11"},
+        {"input": "7 8\n", "expected_output": "15"},
+        {"input": "9 10\n", "expected_output": "19"},
+    ]
+    t0 = time.monotonic()
+    res_par = grade_against_cases(_SlowAdder(), "python", "a+b", cases, 1000, 128, max_concurrency=4)
+    elapsed = time.monotonic() - t0
+    assert res_par["verdict"] == "accepted"
+    assert res_par["passed_count"] == 5 and res_par["total_count"] == 5
+    assert [x["case_index"] for x in res_par["case_outcomes"]] == [0, 1, 2, 3, 4]
+    # Sequential 5 * 0.15s = 0.75s; case 0 + 4 parallel = ~0.30s
+    assert elapsed < 0.55, f"Expected parallel execution < 0.55s, got {elapsed:.3f}s"
+
+    call_count["n"] = 0
+    res_ce = grade_against_cases(_SlowAdder(), "python", "CE", cases, 1000, 128, max_concurrency=4)
+    assert res_ce["verdict"] == "compile_error"
+    assert call_count["n"] == 1  # Fail fast on case 0 without compiling remaining cases!
+
+    # 2. Verify thread-local keep-alive pool reuses sessions within thread & separates across threads
+    oc1 = OnlineCompilerAdapter(api_key="k1")
+    oc2 = OnlineCompilerAdapter(api_key="k1")
+    assert oc1._session is oc2._session
+    other_sess = []
+    t = threading.Thread(target=lambda: other_sess.append(oc1._session))
+    t.start()
+    t.join()
+    assert other_sess[0] is not oc1._session
+
+    # 3. Verify sync fast-path on POST /api/runs and POST /api/submissions (HTTP 200, zero grading_jobs!)
+    old_sync = app.config.get("SYNC_EXECUTION_ENABLED")
+    old_conc = app.config.get("RUNNER_SUBMIT_CONCURRENCY")
+    app.config["SYNC_EXECUTION_ENABLED"] = True
+    app.config["RUNNER_SUBMIT_CONCURRENCY"] = 4
+    try:
+        app.extensions["runner_adapter"] = _SlowAdder()
+        r = c.post("/api/runs", json={"problem_id": pid, "language": "python", "source": "a+b", "stdin": "10 20"}, headers=h)
+        assert r.status_code == 200
+        rj = r.get_json()
+        assert rj["sync"] is True
+        assert rj["run"]["status"] == "completed"
+        assert rj["run"]["stdout"].strip() == "30"
+        assert db.grading_jobs.count_documents({"ref_id": rj["job_id"]}) == 0
+
+        # Submit fast-path returns HTTP 200 graded immediately + idempotent duplicate protection
+        sub_payload = {"problem_id": pid, "language": "python", "source": "a+b", "client_request_id": "sync-req-1"}
+        s = c.post("/api/submissions", json=sub_payload, headers=h)
+        assert s.status_code == 200
+        sj = s.get_json()
+        assert sj["sync"] is True
+        assert sj["submission"]["verdict"] == "accepted"
+        assert sj["submission"]["score_percent"] == 100.0
+        assert db.grading_jobs.count_documents({"ref_id": sj["job_id"]}) == 0
+
+        dup = c.post("/api/submissions", json=sub_payload, headers=h)
+        assert dup.status_code == 200 and dup.get_json()["duplicate"] is True
+
+        # Transient RunnerUnavailableError on sync run falls back gracefully to 202 queued
+        class _TransientFail:
+            is_configured = True
+
+            def execute(self, **_kwargs):
+                raise RunnerUnavailableError("temporary network blip")
+
+        app.extensions["runner_adapter"] = _TransientFail()
+        r_fb = c.post("/api/runs", json={"problem_id": pid, "language": "python", "source": "a+b", "stdin": "1 2"}, headers=h)
+        assert r_fb.status_code == 202
+        assert db.grading_jobs.count_documents({"ref_id": r_fb.get_json()["job_id"]}) == 1
+    finally:
+        app.config["SYNC_EXECUTION_ENABLED"] = old_sync
+        app.config["RUNNER_SUBMIT_CONCURRENCY"] = old_conc

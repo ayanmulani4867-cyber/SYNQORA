@@ -256,4 +256,84 @@ describe("PracticeWorkspace Run Code & Submit Solution", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /^Run$/i })).not.toBeDisabled());
     expect(screen.queryByRole("button", { name: /Re-check/i })).not.toBeInTheDocument();
   });
+
+  it("displays instant HTTP 200 sync Run & Submit responses with zero polling requests", async () => {
+    let pollCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url, init = {}) => {
+        const u = String(url);
+        const method = (init.method || "GET").toUpperCase();
+        if (u.includes("/api/auth/me")) {
+          return jsonResp({
+            authenticated: true,
+            csrf_token: "csrf-1",
+            user: { id: "u1", username: "student1", role: "student", display_name: "Student 1" },
+          });
+        }
+        if (u.includes("/api/ready")) {
+          return jsonResp({ status: "ready", runner_configured: true, runner_provider: "onlinecompiler", worker_online: true });
+        }
+        if (u.includes(`/api/problems/${SAMPLE_PROBLEM.id}`)) {
+          return jsonResp({ problem: SAMPLE_PROBLEM });
+        }
+        if (u.includes("/api/drafts")) {
+          return jsonResp({ draft: { source: "", revision: 0 } });
+        }
+        if (u === "/api/runs" && method === "POST") {
+          return jsonResp({
+            sync: true,
+            job_id: "fast-run-1",
+            run: {
+              id: "fast-run-1",
+              status: "completed",
+              outcome: "ok",
+              stdout: "30\n",
+              stderr: "",
+              compile_output: "",
+              message: "",
+              runtime_ms: 9,
+              memory_kb: 8000,
+            },
+          });
+        }
+        if (u === "/api/submissions" && method === "POST") {
+          return jsonResp({
+            sync: true,
+            job_id: "fast-sub-1",
+            submission: {
+              id: "fast-sub-1",
+              status: "graded",
+              verdict: "accepted",
+              passed_count: 3,
+              total_count: 3,
+              score_percent: 100,
+              case_outcomes: [
+                { case_index: 0, verdict: "accepted", runtime_ms: 8 },
+                { case_index: 1, verdict: "accepted", runtime_ms: 9 },
+                { case_index: 2, verdict: "accepted", runtime_ms: 9 },
+              ],
+              compile_error_summary: "",
+              infra_error: false,
+            },
+          });
+        }
+        if ((u.startsWith("/api/runs/") || u.startsWith("/api/submissions/")) && method === "GET") {
+          pollCalls += 1;
+        }
+        return jsonResp({});
+      })
+    );
+
+    renderWorkspace();
+    const editor = await screen.findByLabelText(/Mock Monaco editor/i);
+    fireEvent.change(editor, { target: { value: "a,b=map(int,input().split())\nprint(a+b)" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    await waitFor(() => expect(screen.getByText(/Matches Sample 1/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Submit$/i }));
+    await waitFor(() => expect(screen.getByText(/Score: 100% \(3 \/ 3 passed\)/i)).toBeInTheDocument());
+    expect(pollCalls).toBe(0);
+  });
 });

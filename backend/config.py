@@ -151,6 +151,13 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "ALLOW_INLINE_RUNNER_FALLBACK": _as_bool(
             os.environ.get("ALLOW_INLINE_RUNNER_FALLBACK"), default=(not is_testing)
         ),
+        "SYNC_EXECUTION_ENABLED": _as_bool(
+            os.environ.get("SYNC_EXECUTION_ENABLED"), default=(not is_testing)
+        ),
+        "SYNC_SUBMIT_MAX_CASES": min(20, max(1, _as_int(os.environ.get("SYNC_SUBMIT_MAX_CASES"), 8))),
+        "RUNNER_SUBMIT_CONCURRENCY": min(
+            8, max(1, _as_int(os.environ.get("RUNNER_SUBMIT_CONCURRENCY"), 1 if is_testing else 4))
+        ),
         "SERVE_FRONTEND": _as_bool(os.environ.get("SERVE_FRONTEND"), False),
         "FRONTEND_DIST_DIR": os.environ.get(
             "FRONTEND_DIST_DIR", str(ROOT_DIR / "frontend" / "dist")

@@ -301,7 +301,7 @@ export default function PracticeWorkspace() {
 
   async function pollRun(runId, seq, signal) {
     const start = Date.now();
-    let delay = 450;
+    let delay = 200;
     while (Date.now() - start < RUN_POLL_DEADLINE_MS) {
       await sleepAbortable(delay, signal);
       const data = await apiRequest(`/api/runs/${runId}`, { signal });
@@ -318,7 +318,7 @@ export default function PracticeWorkspace() {
         setStatusNote("");
         return;
       }
-      delay = Math.min(1200, Math.round(delay * 1.25));
+      delay = Math.min(800, Math.round(delay * 1.25));
     }
     if (seq === actionSeqRef.current) {
       setConsoleOut({
@@ -398,7 +398,7 @@ export default function PracticeWorkspace() {
 
   async function pollSubmission(subId, seq, signal) {
     const start = Date.now();
-    let delay = 550;
+    let delay = 250;
     while (Date.now() - start < SUBMISSION_POLL_DEADLINE_MS) {
       await sleepAbortable(delay, signal);
       const data = await apiRequest(`/api/submissions/${subId}`, { signal });
@@ -420,7 +420,7 @@ export default function PracticeWorkspace() {
         }
         return;
       }
-      delay = Math.min(1500, Math.round(delay * 1.2));
+      delay = Math.min(1000, Math.round(delay * 1.2));
     }
     if (seq === actionSeqRef.current) {
       setLastJob({ kind: "submit", id: subId });
@@ -465,6 +465,11 @@ export default function PracticeWorkspace() {
       if (["graded", "infra_error", "failed"].includes(sub.status)) {
         setLastJob(null);
         setStatusNote("");
+        if (sub.verdict === "accepted") {
+          toast.success(`Accepted! Passed ${sub.passed_count} / ${sub.total_count} test cases.`);
+        } else if (sub.verdict === "compile_error") {
+          toast.error("Compilation error. Check compiler output below.");
+        }
       } else {
         setStatusNote("Queued for grading…");
         await pollSubmission(sub.id, seq, controller.signal);

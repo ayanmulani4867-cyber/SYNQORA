@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
 from datetime import timedelta
 from typing import Any
 
-from flask import current_app
+from flask import current_app, has_app_context
 from pymongo.errors import DuplicateKeyError
 
 from backend.extensions import get_db, get_redis, redis_key
@@ -36,6 +37,28 @@ logger = logging.getLogger("synqora.execution")
 # Bounds in-process fallback threads (used only when no worker heartbeat is fresh or Redis publish failed).
 # Untrusted code is NEVER executed locally; fallback calls the exact same isolated HTTP runner API.
 _INLINE_FALLBACK_SEM = threading.BoundedSemaphore(4)
+
+# Bounds direct synchronous fast-path executions so at least 1 Gunicorn thread (out of 4)
+# always remains free for /api/health, /api/ready, auth, and read requests.
+_SYNC_EXEC_SEM = threading.BoundedSemaphore(3)
+
+_PROBLEM_EXEC_PROJECTION = {
+    "visibility": 1,
+    "status": 1,
+    "owner_id": 1,
+    "allowed_languages": 1,
+    "time_limit_ms": 1,
+    "memory_limit_mb": 1,
+    "latest_version": 1,
+}
+
+_VERSION_EXEC_PROJECTION = {
+    "version_number": 1,
+    "time_limit_ms": 1,
+    "memory_limit_mb": 1,
+    "checker_mode": 1,
+    "hidden_case_count": 1,
+}
 
 
 def _get_runner() -> RunnerAdapter | OnlineCompilerAdapter:
@@ -200,7 +223,7 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
     memory_limit_mb = 128
     db = get_db()
     if problem_oid is not None:
-        prob = db.problems.find_one({"_id": problem_oid})
+        prob = db.problems.find_one({"_id": problem_oid}, _PROBLEM_EXEC_PROJECTION)
         if not prob:
             return {"error": "Problem not found."}, 404
         is_public = prob.get("visibility") == "public" and prob.get("status") == "published"
@@ -234,6 +257,53 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
         "created_at": now,
         "completed_at": None,
     }
+
+    # Ultra-fast synchronous path: skips Redis hop, worker wakeup, grading_jobs churn, and client polling.
+    sync_enabled = bool(current_app.config.get("SYNC_EXECUTION_ENABLED", False))
+    if sync_enabled and time_limit_ms <= 8000 and _SYNC_EXEC_SEM.acquire(blocking=False):
+        try:
+            try:
+                res = runner.execute(
+                    language=language,
+                    source_code=source,
+                    stdin=stdin,
+                    time_limit_ms=time_limit_ms,
+                    memory_limit_mb=memory_limit_mb,
+                )
+                run_doc.update(
+                    {
+                        "status": "completed",
+                        "outcome": res["outcome"],
+                        "stdout": res["stdout"],
+                        "stderr": res["stderr"],
+                        "compile_output": res["compile_output"],
+                        "message": res["message"],
+                        "runtime_ms": res["runtime_ms"],
+                        "memory_kb": res["memory_kb"],
+                        "completed_at": utcnow(),
+                    }
+                )
+                ins = db.runs.insert_one(run_doc)
+                run_doc["_id"] = ins.inserted_id
+                return {"run": serialize_run(run_doc), "job_id": str(run_doc["_id"]), "sync": True}, 200
+            except (RunnerPermanentError, RunnerLanguageError) as exc:
+                run_doc.update(
+                    {
+                        "status": "failed",
+                        "outcome": "infra_error",
+                        "message": str(exc),
+                        "completed_at": utcnow(),
+                    }
+                )
+                ins = db.runs.insert_one(run_doc)
+                run_doc["_id"] = ins.inserted_id
+                return {"run": serialize_run(run_doc), "job_id": str(run_doc["_id"]), "sync": True}, 200
+            except RunnerUnavailableError:
+                # Transient runner fault: fall through to durable queue for automatic retries.
+                pass
+        finally:
+            _SYNC_EXEC_SEM.release()
+
     res = db.runs.insert_one(run_doc)
     run_doc["_id"] = res.inserted_id
 
@@ -291,7 +361,7 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
     problem_oid = parse_object_id(payload.get("problem_id"))
     if problem_oid is None:
         return {"error": "Invalid problem_id."}, 400
-    prob = db.problems.find_one({"_id": problem_oid})
+    prob = db.problems.find_one({"_id": problem_oid}, _PROBLEM_EXEC_PROJECTION)
     if not prob:
         return {"error": "Problem not found."}, 404
     is_public = prob.get("visibility") == "public" and prob.get("status") == "published"
@@ -311,12 +381,17 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
         return {"error": "Source code exceeds maximum allowed size."}, 413
 
     version_doc = db.problem_versions.find_one(
-        {"problem_id": problem_oid, "version_number": int(prob.get("latest_version", 1))}
+        {"problem_id": problem_oid, "version_number": int(prob.get("latest_version", 1))},
+        _VERSION_EXEC_PROJECTION,
     )
     if not version_doc:
         return {"error": "Problem version unavailable."}, 400
 
     now = utcnow()
+    hidden_case_count = int(version_doc.get("hidden_case_count", 0))
+    time_limit_ms = int(version_doc.get("time_limit_ms", 1000))
+    memory_limit_mb = int(version_doc.get("memory_limit_mb", 128))
+    checker_mode = version_doc.get("checker_mode", "exact")
     job_key = f"sub:{user['_id']}:{client_request_id}"
     sub_doc = {
         "user_id": user["_id"],
@@ -333,7 +408,7 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
         "status": "queued",
         "verdict": None,
         "passed_count": 0,
-        "total_count": int(version_doc.get("hidden_case_count", 0)),
+        "total_count": hidden_case_count,
         "case_outcomes": [],
         "error_summary": "",
         "infra_error": False,
@@ -349,6 +424,64 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
         if existing:
             return {"submission": serialize_submission(existing), "duplicate": True}, 200
         raise
+
+    # Ultra-fast synchronous parallel grading path (after atomic duplicate insert).
+    # Falls back transparently to Redis Streams worker for large suites, >5s limits, or transient faults.
+    sync_enabled = bool(current_app.config.get("SYNC_EXECUTION_ENABLED", False))
+    max_sync_cases = int(current_app.config.get("SYNC_SUBMIT_MAX_CASES", 8))
+    concurrency = int(current_app.config.get("RUNNER_SUBMIT_CONCURRENCY", 4))
+    if (
+        sync_enabled
+        and 0 < hidden_case_count <= max_sync_cases
+        and time_limit_ms <= 5000
+        and _SYNC_EXEC_SEM.acquire(blocking=False)
+    ):
+        try:
+            hidden_cases = list(
+                db.problem_hidden_cases.find(
+                    {
+                        "problem_id": problem_oid,
+                        "version_number": version_doc["version_number"],
+                    },
+                    {"case_index": 1, "input": 1, "expected_output": 1, "_id": 0},
+                ).sort("case_index", 1)
+            )
+            graded = grade_against_cases(
+                runner=runner,
+                language=language,
+                source_code=source,
+                hidden_cases=hidden_cases,
+                time_limit_ms=time_limit_ms,
+                memory_limit_mb=memory_limit_mb,
+                checker_mode=checker_mode,
+                max_concurrency=concurrency,
+            )
+            if not (graded["infra_error"] and not graded.get("permanent_error")):
+                final_status = "infra_error" if graded["infra_error"] else "graded"
+                graded_at = utcnow()
+                updates = {
+                    "status": final_status,
+                    "verdict": graded["verdict"],
+                    "passed_count": graded["passed_count"],
+                    "total_count": graded["total_count"],
+                    "case_outcomes": graded["case_outcomes"],
+                    "error_summary": graded["error_summary"],
+                    "infra_error": bool(graded["infra_error"]),
+                    "graded_at": graded_at,
+                }
+                db.submissions.update_one({"_id": sub_doc["_id"]}, {"$set": updates})
+                sub_doc.update(updates)
+                if graded["verdict"] == "accepted":
+                    _invalidate_leaderboard_cache()
+                return {
+                    "submission": serialize_submission(sub_doc),
+                    "job_id": str(sub_doc["_id"]),
+                    "sync": True,
+                }, 200
+        except Exception as exc:
+            logger.warning("Sync submission fast-path fell back to queue (%s)", exc.__class__.__name__)
+        finally:
+            _SYNC_EXEC_SEM.release()
 
     job_doc = enqueue_job(
         db=db,
@@ -566,9 +699,27 @@ def process_grading_job(
                     {
                         "problem_id": sub_doc["problem_id"],
                         "version_number": version_doc["version_number"],
-                    }
+                    },
+                    {"case_index": 1, "input": 1, "expected_output": 1, "_id": 0},
                 ).sort("case_index", 1)
             )
+            last_renew = [time.monotonic()]
+
+            def _maybe_renew(_idx: int, _tot: int) -> None:
+                now_mono = time.monotonic()
+                if now_mono - last_renew[0] >= 20.0:
+                    last_renew[0] = now_mono
+                    renew_job_lease(db, job_key, worker_name, lease_seconds=lease_seconds)
+
+            if has_app_context():
+                concurrency = int(
+                    current_app.config.get(
+                        "RUNNER_SUBMIT_CONCURRENCY",
+                        1 if current_app.config.get("TESTING") else 4,
+                    )
+                )
+            else:
+                concurrency = 1
             try:
                 graded = grade_against_cases(
                     runner=runner,
@@ -578,9 +729,8 @@ def process_grading_job(
                     time_limit_ms=int(version_doc.get("time_limit_ms", 1000)),
                     memory_limit_mb=int(version_doc.get("memory_limit_mb", 128)),
                     checker_mode=version_doc.get("checker_mode", "exact"),
-                    on_progress=lambda _idx, _tot: renew_job_lease(
-                        db, job_key, worker_name, lease_seconds=lease_seconds
-                    ),
+                    on_progress=_maybe_renew,
+                    max_concurrency=concurrency,
                 )
             except Exception as exc:
                 logger.warning("Unexpected error grading submission %s (%s)", ref_oid, exc.__class__.__name__)
