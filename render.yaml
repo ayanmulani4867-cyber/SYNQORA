@@ -1,0 +1,52 @@
+services:
+  - type: web
+    name: synqora
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerCommand: sh /app/deploy/start_combined.sh
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: FLASK_DEBUG
+        value: "0"
+      - key: ALLOW_LOCAL_SEED
+        value: "false"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: SERVE_FRONTEND
+        value: "true"
+      - key: START_WORKER
+        value: "true"
+      - key: GUNICORN_WORKERS
+        value: "1"
+      - key: GUNICORN_THREADS
+        value: "4"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: MONGO_URI
+        sync: false
+      - key: MONGO_DB
+        value: synqora
+      - key: REDIS_URL
+        sync: false
+      - key: REDIS_NAMESPACE
+        value: synqora
+      - key: WORKER_BLOCK_MS
+        value: "15000"
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_NAME
+        value: SYNQORA
+      - key: SMTP_FROM
+        value: synqoraorg@gmail.com
+      - key: RUNNER_PROVIDER
+        value: onlinecompiler
+      - key: ONLINECOMPILER_API_KEY
+        sync: false
+      - key: ONLINECOMPILER_URL
+        value: https://api.onlinecompiler.io/api/run-code-sync/

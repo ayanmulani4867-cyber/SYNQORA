@@ -25,9 +25,11 @@ RUN pip install --upgrade pip && pip install -r backend/requirements.txt
 
 COPY backend/ ./backend/
 COPY deploy/gunicorn.conf.py ./deploy/gunicorn.conf.py
+COPY deploy/start_combined.sh ./deploy/start_combined.sh
 COPY --from=frontend-build /src/frontend/dist ./frontend/dist
 
-RUN addgroup --system synqora \
+RUN chmod +x /app/deploy/start_combined.sh \
+    && addgroup --system synqora \
     && adduser --system --ingroup synqora --home /home/synqora synqora \
     && chown -R synqora:synqora /app
 

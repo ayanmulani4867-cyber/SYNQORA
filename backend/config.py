@@ -81,7 +81,11 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "TESTING": is_testing,
         "DEBUG": _as_bool(os.environ.get("FLASK_DEBUG"), False) and app_env != "production",
         "SECRET_KEY": secret_key,
-        "PUBLIC_ORIGIN": os.environ.get("PUBLIC_ORIGIN", "http://localhost:5173").rstrip("/"),
+        "PUBLIC_ORIGIN": (
+            os.environ.get("PUBLIC_ORIGIN")
+            or os.environ.get("RENDER_EXTERNAL_URL")
+            or "http://localhost:5173"
+        ).rstrip("/"),
         "COOKIE_SECURE": _as_bool(
             os.environ.get("COOKIE_SECURE"),
             default=(app_env == "production"),

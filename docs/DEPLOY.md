@@ -81,6 +81,26 @@ Oracle Cloud Always Free requires a credit/debit card (international online veri
 
 ---
 
+## Option 4 — \$0, No Card, 1-Click Blueprint: Render Free Tier
+Uses [`render.yaml`](../render.yaml), [`Dockerfile`](../Dockerfile), and [`deploy/start_combined.sh`](../deploy/start_combined.sh) (runs both Gunicorn with `1` worker / `4` threads **and** `backend.worker` inside Render's single free `512 MB` Web Service, using your external MongoDB Atlas, Upstash Redis, Brevo HTTP API, and OnlineCompiler.io).
+
+1. Sign in at **https://render.com** with GitHub (no credit card required).
+2. Click **New → Blueprint** and select **`ayanmulani4867-cyber/SYNQORA`**.
+3. Render automatically fills non-secret settings and generates `SECRET_KEY`. Paste your **4 secret values** when prompted:
+   - `MONGO_URI` (Atlas URI with real password, no `<` `>`)
+   - `REDIS_URL` (Upstash URI starting with **`rediss://`**)
+   - `BREVO_API_KEY` (`xkeysib-...` — *Render Free blocks SMTP ports `25`/`465`/`587`, so Brevo HTTP API on `443` is required!*)
+   - `ONLINECOMPILER_API_KEY`
+4. Click **Apply** and wait for the build to complete (`PUBLIC_ORIGIN` automatically falls back to `RENDER_EXTERNAL_URL`).
+5. **Create your first Admin** *(Render Free has no dashboard Shell)*: run this once from your own laptop/PC (or GitHub Codespaces) after cloning the repo:
+   ```bash
+   MONGO_URI="<your-atlas-uri>" MONGO_DB="synqora" flask --app backend.app create-admin
+   ```
+   *(MongoDB indexes are created automatically on app startup.)*
+- **Caveats**: Render Free spins down after 15 min without inbound HTTP traffic (~50–60s cold start), during which background sweeps pause until the next visit. Not recommended for live 60-student exams.
+
+---
+
 ## OTP Email (Brevo HTTP API or SMTP)
 [`mail_service.py`](../backend/services/mail_service.py) supports **Brevo HTTP API** (preferred when `BREVO_API_KEY` is set) and **SMTP** (`STARTTLS` port `587` or implicit `SMTP_SSL` port `465`):
 - **Brevo HTTP API** (`xkeysib-...` key): set `BREVO_API_KEY`, `BREVO_SENDER_NAME=SYNQORA`, and `SMTP_FROM=<verified-brevo-sender>`. Uses HTTPS port `443` (never blocked on cloud hosts). **Important:** in Brevo → **Security → Authorized IPs**, allow your server IP or disable IP restriction if your host uses dynamic outbound IPs.
