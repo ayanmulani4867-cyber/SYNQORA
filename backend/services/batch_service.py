@@ -71,15 +71,24 @@ def list_batches(actor: dict[str, Any]) -> dict[str, Any]:
     elif actor["role"] == "faculty" and actor.get("faculty_status") == "approved":
         docs = list(db.batches.find({"owner_id": actor["_id"]}).sort("created_at", -1).limit(100))
     else:
-        memberships = list(db.batch_memberships.find({"user_id": actor["_id"], "status": "active"}))
+        memberships = list(
+            db.batch_memberships.find({"user_id": actor["_id"], "status": "active"}, {"batch_id": 1})
+        )
         batch_ids = [m["batch_id"] for m in memberships]
-        docs = list(db.batches.find({"_id": {"$in": batch_ids}}).sort("created_at", -1))
+        docs = list(db.batches.find({"_id": {"$in": batch_ids}}).sort("created_at", -1)) if batch_ids else []
 
-    items = []
-    for d in docs:
-        count = db.batch_memberships.count_documents({"batch_id": d["_id"], "status": "active"})
-        items.append(serialize_batch(d, count))
-    return {"items": items}
+    counts_map: dict[Any, int] = {}
+    if docs:
+        doc_ids = [d["_id"] for d in docs]
+        for row in db.batch_memberships.aggregate(
+            [
+                {"$match": {"batch_id": {"$in": doc_ids}, "status": "active"}},
+                {"$group": {"_id": "$batch_id", "count": {"$sum": 1}}},
+            ]
+        ):
+            counts_map[row["_id"]] = int(row["count"])
+
+    return {"items": [serialize_batch(d, counts_map.get(d["_id"], 0)) for d in docs]}
 
 
 def get_batch_detail(actor: dict[str, Any], batch_id: str) -> tuple[dict[str, Any], int]:
@@ -101,7 +110,13 @@ def get_batch_detail(actor: dict[str, Any], batch_id: str) -> tuple[dict[str, An
 
     memberships = list(db.batch_memberships.find({"batch_id": oid}).sort("joined_at", -1))
     user_ids = [m["user_id"] for m in memberships]
-    users_map = {u["_id"]: u for u in db.users.find({"_id": {"$in": user_ids}})}
+    users_map = {
+        u["_id"]: u
+        for u in db.users.find(
+            {"_id": {"$in": user_ids}},
+            {"username": 1, "full_name": 1, "email": 1, "prn": 1, "roll_number": 1},
+        )
+    } if user_ids else {}
     members = []
     for m in memberships:
         u = users_map.get(m["user_id"])

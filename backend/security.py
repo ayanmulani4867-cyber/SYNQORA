@@ -26,9 +26,11 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def iso_utc(dt: datetime | None) -> str | None:
+def iso_utc(dt: datetime | str | None) -> str | None:
     if dt is None:
         return None
+    if isinstance(dt, str):
+        return dt
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc).isoformat()
@@ -280,6 +282,60 @@ def clear_session_cookies(response):
     return response
 
 
+def _user_meta_key(user_id: ObjectId | str) -> str:
+    return redis_key("user_meta", str(user_id))
+
+
+def invalidate_user_cache(user_id: ObjectId | str | None) -> None:
+    if not user_id:
+        return
+    try:
+        get_redis().delete(_user_meta_key(user_id))
+    except Exception:
+        pass
+
+
+_USER_AUTH_PROJECTION = {
+    "email": 1,
+    "username": 1,
+    "full_name": 1,
+    "display_name": 1,
+    "show_in_public_standings": 1,
+    "role": 1,
+    "faculty_status": 1,
+    "status": 1,
+    "email_verified": 1,
+    "must_change_password": 1,
+    "prn": 1,
+    "roll_number": 1,
+    "department": 1,
+    "created_at": 1,
+}
+
+
+def _load_user_meta_cached(db, user_id: ObjectId) -> dict[str, Any] | None:
+    import json
+    cache_key = _user_meta_key(user_id)
+    try:
+        raw = get_redis().get(cache_key)
+        if raw:
+            cached = json.loads(raw)
+            cached["_id"] = user_id
+            return cached
+    except Exception:
+        pass
+
+    user_doc = db.users.find_one({"_id": user_id}, _USER_AUTH_PROJECTION)
+    if not user_doc:
+        return None
+    serializable = {k: (iso_utc(v) if isinstance(v, datetime) else v) for k, v in user_doc.items() if k != "_id"}
+    try:
+        get_redis().set(cache_key, json.dumps(serializable), ex=60)
+    except Exception:
+        pass
+    return user_doc
+
+
 def load_authenticated_context() -> None:
     """Resolve current user & session strictly from either isolated tab header OR HttpOnly cookie.
 
@@ -324,9 +380,10 @@ def load_authenticated_context() -> None:
             revoke_session_by_hash(token_hash)
             return
 
-    user_doc = db.users.find_one({"_id": session_doc["user_id"]})
+    user_doc = _load_user_meta_cached(db, session_doc["user_id"])
     if not user_doc or user_doc.get("status") != "active":
         # Automatically invalidate sessions belonging to suspended/deleted accounts
+        invalidate_user_cache(session_doc["user_id"])
         revoke_all_user_sessions(session_doc["user_id"])
         return
 

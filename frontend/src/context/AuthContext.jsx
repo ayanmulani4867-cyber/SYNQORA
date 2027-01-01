@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   apiRequest,
   bumpAuthEpoch,
@@ -22,6 +22,7 @@ export function AuthProvider({ children }) {
   });
   const inFlightRef = useRef(null);
   const channelRef = useRef(null);
+  const readyCheckedRef = useRef(false);
 
   const broadcastCookieChange = useCallback(() => {
     try {
@@ -37,15 +38,20 @@ export function AuthProvider({ children }) {
     }
     const startEpoch = bumpAuthEpoch();
     const currentMode = getSessionMode();
+    const shouldFetchReady = !readyCheckedRef.current;
 
     const task = (async () => {
       try {
-        const [me, ready] = await Promise.all([
-          apiRequest("/api/auth/me", { authEpoch: startEpoch }),
-          fetch("/api/ready", { cache: "no-store" })
-            .then((r) => r.json())
-            .catch(() => ({ runner_configured: false })),
-        ]);
+        const mePromise = apiRequest("/api/auth/me", { authEpoch: startEpoch });
+        const readyPromise = shouldFetchReady
+          ? fetch("/api/ready", { cache: "no-store" })
+              .then((r) => r.json())
+              .catch(() => ({ runner_configured: false }))
+          : Promise.resolve(null);
+        const [me, ready] = await Promise.all([mePromise, readyPromise]);
+        if (ready !== null) {
+          readyCheckedRef.current = true;
+        }
         // Drop stale response if login/logout/another refresh superseded this request.
         if (startEpoch !== getAuthEpoch()) {
           return null;
@@ -60,22 +66,22 @@ export function AuthProvider({ children }) {
           }
         }
         const nextUser = me.authenticated ? me.user : null;
-        setState({
+        setState((prev) => ({
           loading: false,
           user: nextUser,
           sessionMode: me.authenticated ? me.session_mode || currentMode : getSessionMode(),
-          runnerConfigured: Boolean(ready.runner_configured),
-        });
+          runnerConfigured: ready !== null ? Boolean(ready.runner_configured) : prev.runnerConfigured,
+        }));
         return nextUser;
       } catch {
         if (startEpoch === getAuthEpoch()) {
           setCsrfToken("");
-          setState({
+          setState((prev) => ({
             loading: false,
             user: null,
             sessionMode: getSessionMode(),
-            runnerConfigured: false,
-          });
+            runnerConfigured: prev.runnerConfigured,
+          }));
         }
         return null;
       } finally {
@@ -261,8 +267,13 @@ export function AuthProvider({ children }) {
     [broadcastCookieChange]
   );
 
+  const value = useMemo(
+    () => ({ ...state, refreshMe, login, logout, changePassword }),
+    [state, refreshMe, login, logout, changePassword]
+  );
+
   return (
-    <AuthContext.Provider value={{ ...state, refreshMe, login, logout, changePassword }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

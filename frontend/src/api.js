@@ -113,6 +113,7 @@ export async function apiRequest(path, options = {}) {
     credentials: tabToken || options.omitCredentials ? "omit" : "same-origin",
     cache: "no-store",
     keepalive: Boolean(options.keepalive),
+    signal: options.signal,
   });
 
   if (options.raw) {

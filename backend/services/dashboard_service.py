@@ -57,8 +57,11 @@ def get_public_leaderboard(limit: int = 50) -> list[dict[str, Any]]:
     user_ids = [row["_id"] for row in agg]
     users_map = {
         u["_id"]: u
-        for u in db.users.find({"_id": {"$in": user_ids}, "status": "active"})
-    }
+        for u in db.users.find(
+            {"_id": {"$in": user_ids}, "status": "active"},
+            {"display_name": 1, "full_name": 1, "username": 1, "show_in_public_standings": 1},
+        )
+    } if user_ids else {}
 
     board = []
     prev_key = None
@@ -100,10 +103,13 @@ def get_public_leaderboard(limit: int = 50) -> list[dict[str, Any]]:
 
 
 def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
-    """Compute real student metrics directly from MongoDB."""
+    """Compute real student metrics directly from MongoDB using projections and batched lookups."""
     db = get_db()
     public_probs = list(
-        db.problems.find({"visibility": "public", "status": "published"}).sort("updated_at", -1)
+        db.problems.find(
+            {"visibility": "public", "status": "published"},
+            {"title": 1, "topic": 1, "difficulty": 1, "time_limit_ms": 1, "memory_limit_mb": 1},
+        ).sort("updated_at", -1)
     )
     pub_ids = [p["_id"] for p in public_probs]
 
@@ -116,34 +122,37 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
                 "verdict": "accepted",
                 "problem_id": {"$in": pub_ids},
             },
-            {"problem_id": 1, "graded_at": 1},
+            {"problem_id": 1, "_id": 0},
         )
-    )
+    ) if pub_ids else []
     solved_set = {s["problem_id"] for s in accepted_subs}
     accepted_count = len(accepted_subs)
 
     tests_attempted = db.test_attempts.count_documents({"user_id": user["_id"]})
 
-    # Public leaderboard rank
+    # Public leaderboard rank (cached in Redis)
     board = get_public_leaderboard(limit=100)
-    my_rank = next((row["rank"] for row in board if row["user_id"] == str(user["_id"])), None)
+    my_uid_str = str(user["_id"])
+    my_rank = next((row["rank"] for row in board if row["user_id"] == my_uid_str), None)
 
     # Progress breakdown by difficulty
     diff_totals = {"easy": 0, "medium": 0, "hard": 0}
     diff_solved = {"easy": 0, "medium": 0, "hard": 0}
+    continue_practice = []
+    prob_title_map: dict[Any, str] = {}
     for p in public_probs:
+        pid = p["_id"]
+        prob_title_map[pid] = p["title"]
         d = p.get("difficulty", "easy")
+        is_solved = pid in solved_set
         if d in diff_totals:
             diff_totals[d] += 1
-            if p["_id"] in solved_set:
+            if is_solved:
                 diff_solved[d] += 1
-
-    continue_practice = []
-    for p in public_probs:
-        if p["_id"] not in solved_set:
+        if not is_solved and len(continue_practice) < 5:
             continue_practice.append(
                 {
-                    "id": str(p["_id"]),
+                    "id": str(pid),
                     "title": p["title"],
                     "topic": p["topic"],
                     "difficulty": p["difficulty"],
@@ -151,19 +160,21 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
                     "memory_limit_mb": p.get("memory_limit_mb", 128),
                 }
             )
-        if len(continue_practice) >= 5:
-            break
 
     # Upcoming tests (joined or public waiting/running)
     joined_ids = [
-        m["test_id"] for m in db.test_memberships.find({"user_id": user["_id"], "status": "active"})
+        m["test_id"]
+        for m in db.test_memberships.find({"user_id": user["_id"], "status": "active"}, {"test_id": 1, "_id": 0})
     ]
+    joined_set = set(joined_ids)
+    upcoming_query: dict[str, Any] = {
+        "state": {"$in": ["waiting", "running"]},
+        "$or": [{"_id": {"$in": joined_ids}}, {"visibility": "public"}] if joined_ids else [{"visibility": "public"}],
+    }
     upcoming_docs = list(
         db.tests.find(
-            {
-                "state": {"$in": ["waiting", "running"]},
-                "$or": [{"_id": {"$in": joined_ids}}, {"visibility": "public"}],
-            }
+            upcoming_query,
+            {"title": 1, "visibility": 1, "state": 1, "duration_minutes": 1, "scheduled_start_at": 1},
         )
         .sort("scheduled_start_at", 1)
         .limit(5)
@@ -176,18 +187,20 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
             "state": t["state"],
             "duration_minutes": int(t.get("duration_minutes", 60)),
             "scheduled_start_at": iso_utc(t.get("scheduled_start_at")),
-            "joined": t["_id"] in joined_ids,
+            "joined": t["_id"] in joined_set,
         }
         for t in upcoming_docs
     ]
 
-    # Recent activity (submissions + finalized exam attempts)
+    # Recent activity (projected submissions + batched test title lookup)
     recent_subs = list(
-        db.submissions.find({"user_id": user["_id"], "scope": "practice"})
+        db.submissions.find(
+            {"user_id": user["_id"], "scope": "practice"},
+            {"problem_id": 1, "verdict": 1, "status": 1, "received_at": 1},
+        )
         .sort("received_at", -1)
         .limit(5)
     )
-    prob_title_map = {p["_id"]: p["title"] for p in public_probs}
     activity = [
         {
             "id": str(s["_id"]),
@@ -199,19 +212,29 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
         for s in recent_subs
     ]
     recent_atts = list(
-        db.test_attempts.find({"user_id": user["_id"]}).sort("created_at", -1).limit(3)
-    )
-    for a in recent_atts:
-        t = db.tests.find_one({"_id": a["test_id"]}, {"title": 1})
-        activity.append(
-            {
-                "id": str(a["_id"]),
-                "type": "test",
-                "title": f"{'Submitted' if a.get('state') == 'finalized' else 'Started'} {t['title'] if t else 'Test'}",
-                "status": a.get("finalize_reason") or a.get("state"),
-                "timestamp": iso_utc(a.get("finalized_at") or a.get("created_at")),
-            }
+        db.test_attempts.find(
+            {"user_id": user["_id"]},
+            {"test_id": 1, "state": 1, "finalize_reason": 1, "finalized_at": 1, "created_at": 1},
         )
+        .sort("created_at", -1)
+        .limit(3)
+    )
+    if recent_atts:
+        att_test_ids = list({a["test_id"] for a in recent_atts if a.get("test_id")})
+        tests_title_map = {
+            t["_id"]: t.get("title", "Test")
+            for t in db.tests.find({"_id": {"$in": att_test_ids}}, {"title": 1})
+        } if att_test_ids else {}
+        for a in recent_atts:
+            activity.append(
+                {
+                    "id": str(a["_id"]),
+                    "type": "test",
+                    "title": f"{'Submitted' if a.get('state') == 'finalized' else 'Started'} {tests_title_map.get(a['test_id'], 'Test')}",
+                    "status": a.get("finalize_reason") or a.get("state"),
+                    "timestamp": iso_utc(a.get("finalized_at") or a.get("created_at")),
+                }
+            )
     activity.sort(key=lambda x: x["timestamp"] or "", reverse=True)
 
     return {
@@ -235,24 +258,53 @@ def get_student_dashboard(user: dict[str, Any]) -> dict[str, Any]:
 
 def get_faculty_dashboard(user: dict[str, Any]) -> dict[str, Any]:
     db = get_db()
-    tests_docs = list(db.tests.find({"owner_id": user["_id"]}).sort("created_at", -1).limit(20))
-    batches_docs = list(db.batches.find({"owner_id": user["_id"]}).sort("created_at", -1).limit(20))
-    test_ids = [t["_id"] for t in tests_docs]
-
-    pending_evals = db.submissions.count_documents(
-        {"test_id": {"$in": test_ids}, "status": {"$in": ["queued", "grading", "infra_error"]}}
-    ) if test_ids else 0
-
-    violation_events = list(
-        db.exam_events.find(
-            {
-                "test_id": {"$in": test_ids},
-                "event_type": {"$in": ["visibility_hidden", "fullscreen_exit", "window_blur", "attempt_finalized"]},
-            }
+    tests_docs = list(
+        db.tests.find(
+            {"owner_id": user["_id"]},
+            {"title": 1, "state": 1, "joined_count": 1, "batch_id": 1, "active_join_code": 1, "scheduled_start_at": 1},
         )
         .sort("created_at", -1)
-        .limit(10)
-    ) if test_ids else []
+        .limit(20)
+    )
+    batches_docs = list(
+        db.batches.find({"owner_id": user["_id"]}, {"_id": 1}).sort("created_at", -1).limit(20)
+    )
+    test_ids = [t["_id"] for t in tests_docs]
+    batch_ids = list({t["batch_id"] for t in tests_docs if t.get("batch_id")})
+
+    pending_evals = (
+        db.submissions.count_documents(
+            {"test_id": {"$in": test_ids}, "status": {"$in": ["queued", "grading", "infra_error"]}}
+        )
+        if test_ids
+        else 0
+    )
+
+    violation_events = (
+        list(
+            db.exam_events.find(
+                {
+                    "test_id": {"$in": test_ids},
+                    "event_type": {"$in": ["visibility_hidden", "fullscreen_exit", "window_blur", "attempt_finalized"]},
+                },
+                {"test_id": 1, "event_type": 1, "detail": 1, "created_at": 1},
+            )
+            .sort("created_at", -1)
+            .limit(10)
+        )
+        if test_ids
+        else []
+    )
+
+    batch_counts: dict[Any, int] = {}
+    if batch_ids:
+        for row in db.batch_memberships.aggregate(
+            [
+                {"$match": {"batch_id": {"$in": batch_ids}, "status": "active"}},
+                {"$group": {"_id": "$batch_id", "count": {"$sum": 1}}},
+            ]
+        ):
+            batch_counts[row["_id"]] = int(row["count"])
 
     test_summaries = []
     for t in tests_docs:
@@ -260,7 +312,7 @@ def get_faculty_dashboard(user: dict[str, Any]) -> dict[str, Any]:
         expected = None
         absent = None
         if t.get("batch_id"):
-            expected = db.batch_memberships.count_documents({"batch_id": t["batch_id"], "status": "active"})
+            expected = batch_counts.get(t["batch_id"], 0)
             absent = max(0, expected - joined)
         test_summaries.append(
             {
@@ -299,6 +351,14 @@ def get_faculty_dashboard(user: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_admin_overview() -> dict[str, Any]:
+    cache_key = redis_key("cache", "admin_overview")
+    try:
+        cached = get_redis().get(cache_key)
+        if cached:
+            return json.loads(cached)
+    except Exception:
+        pass
+
     db = get_db()
     total_users = db.users.count_documents({})
     pending_faculty = db.users.count_documents({"role": "faculty", "faculty_status": "pending"})
@@ -312,10 +372,10 @@ def get_admin_overview() -> dict[str, Any]:
             "last_seen_at": iso_utc(w.get("last_seen_at")),
             "status": w.get("status", "unknown"),
         }
-        for w in db.worker_heartbeats.find({}).sort("last_seen_at", -1)
+        for w in db.worker_heartbeats.find({}, {"worker_name": 1, "last_seen_at": 1, "status": 1}).sort("last_seen_at", -1)
     ]
     recent_audits = [serialize_audit(a) for a in db.audit_logs.find({}).sort("created_at", -1).limit(10)]
-    return {
+    payload = {
         "metrics": {
             "total_users": total_users,
             "pending_faculty": pending_faculty,
@@ -327,12 +387,32 @@ def get_admin_overview() -> dict[str, Any]:
         "workers": workers,
         "recent_audit_logs": recent_audits,
     }
+    try:
+        get_redis().set(cache_key, json.dumps(payload), ex=10)
+    except Exception:
+        pass
+    return payload
+
+
+def _invalidate_contests_cache() -> None:
+    try:
+        get_redis().delete(redis_key("cache", "public_contests"))
+    except Exception:
+        pass
 
 
 def list_public_contests() -> list[dict[str, Any]]:
+    cache_key = redis_key("cache", "public_contests")
+    try:
+        cached = get_redis().get(cache_key)
+        if cached:
+            return json.loads(cached)
+    except Exception:
+        pass
+
     db = get_db()
     docs = list(db.public_contests.find({}).sort("start_at", -1).limit(50))
-    return [
+    items = [
         {
             "id": str(d["_id"]),
             "title": d["title"],
@@ -344,6 +424,11 @@ def list_public_contests() -> list[dict[str, Any]]:
         }
         for d in docs
     ]
+    try:
+        get_redis().set(cache_key, json.dumps(items), ex=30)
+    except Exception:
+        pass
+    return items
 
 
 def create_public_contest(admin_user: dict[str, Any], payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
@@ -372,6 +457,7 @@ def create_public_contest(admin_user: dict[str, Any], payload: dict[str, Any]) -
     db = get_db()
     res = db.public_contests.insert_one(doc)
     doc["_id"] = res.inserted_id
+    _invalidate_contests_cache()
     log_audit(db, admin_user["_id"], "admin.contest_created", "contest", doc["_id"], {"title": title}, actor_role="admin")
     return {
         "contest": {
@@ -394,6 +480,7 @@ def delete_public_contest(admin_user: dict[str, Any], contest_id: str) -> tuple[
     res = db.public_contests.find_one_and_delete({"_id": oid})
     if not res:
         return {"error": "Contest not found."}, 404
+    _invalidate_contests_cache()
     log_audit(db, admin_user["_id"], "admin.contest_deleted", "contest", oid, {"title": res.get("title", "")}, actor_role="admin")
     return {"deleted": True}, 200
 
@@ -411,5 +498,10 @@ def list_all_users(search: str = "", role: str = "", page: int = 1, limit: int =
     safe_page = max(1, page)
     safe_limit = min(100, max(1, limit))
     skip = (safe_page - 1) * safe_limit
-    docs = list(db.users.find(query).sort("created_at", -1).skip(skip).limit(safe_limit))
+    docs = list(
+        db.users.find(query, {"password_hash": 0})
+        .sort("created_at", -1)
+        .skip(skip)
+        .limit(safe_limit)
+    )
     return {"items": [public_user(d) for d in docs], "total": total, "page": safe_page, "limit": safe_limit}

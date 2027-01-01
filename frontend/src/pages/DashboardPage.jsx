@@ -20,7 +20,7 @@ import { apiRequest, formatDateTime, formatRelativeTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import ProgressRing from "../components/ProgressRing.jsx";
 import { SkeletonKpis, SkeletonRows } from "../components/UiHelpers.jsx";
-import heroLaptop from "../assets/hero-laptop.jpg";
+import heroLaptop from "../assets/hero-laptop.webp";
 
 function KpiTile({ icon: Icon, tone, label, value, subtitle, explain }) {
   return (
@@ -44,6 +44,7 @@ function StudentDashboard({ user, onOpenJoinTest }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
     async function load() {
       setLoading(true);
@@ -52,13 +53,14 @@ function StudentDashboard({ user, onOpenJoinTest }) {
       setPublicProblems([]);
       try {
         if (user) {
-          const dash = await apiRequest("/api/dashboard/student");
+          const dash = await apiRequest("/api/dashboard/student", { signal: controller.signal });
           if (active) setData(dash);
         } else {
-          const probs = await apiRequest("/api/problems?limit=5");
+          const probs = await apiRequest("/api/problems?limit=5", { signal: controller.signal });
           if (active) setPublicProblems(probs.items || []);
         }
       } catch (err) {
+        if (err.name === "AbortError") return;
         if (active) setError(err.message);
       } finally {
         if (active) setLoading(false);
@@ -67,6 +69,7 @@ function StudentDashboard({ user, onOpenJoinTest }) {
     load();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [user?.id]);
 
@@ -110,6 +113,10 @@ function StudentDashboard({ user, onOpenJoinTest }) {
         <div className="cz-hero-media">
           <img
             src={heroLaptop}
+            width={800}
+            height={450}
+            decoding="async"
+            fetchPriority="high"
             alt="Original illustration of a laptop showing syntax-highlighted code next to a small potted plant"
             className="cz-hero-img"
           />

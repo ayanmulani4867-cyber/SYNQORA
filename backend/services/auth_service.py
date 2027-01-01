@@ -14,6 +14,7 @@ from backend.security import (
     constant_time_eq,
     generate_otp_code,
     hash_password,
+    invalidate_user_cache,
     is_valid_email,
     is_valid_username,
     iso_utc,
@@ -386,6 +387,7 @@ def reset_password(email: str, code: str, new_password: str) -> tuple[dict[str, 
         {"_id": user["_id"]},
         {"$set": {"password_hash": hash_password(new_password), "password_updated_at": utcnow()}},
     )
+    invalidate_user_cache(user["_id"])
     revoke_all_user_sessions(user["_id"])
     log_audit(
         db,
@@ -404,7 +406,7 @@ def list_faculty_requests(status_filter: str = "pending") -> list[dict[str, Any]
     query: dict[str, Any] = {"role": "faculty"}
     if status_filter in {"pending", "approved", "rejected"}:
         query["faculty_status"] = status_filter
-    docs = db.users.find(query).sort("created_at", -1).limit(200)
+    docs = db.users.find(query, {"password_hash": 0}).sort("created_at", -1).limit(200)
     results = []
     for doc in docs:
         item = public_user(doc)
@@ -442,6 +444,7 @@ def decide_faculty_request(
             }
         },
     )
+    invalidate_user_cache(oid)
     log_audit(
         db,
         admin_user["_id"],
@@ -451,7 +454,7 @@ def decide_faculty_request(
         {"reason": clean_reason} if clean_reason else {},
         actor_role="admin",
     )
-    updated = db.users.find_one({"_id": oid})
+    updated = db.users.find_one({"_id": oid}, {"password_hash": 0})
     payload = public_user(updated)
     payload["faculty_rejection_reason"] = updated.get("faculty_rejection_reason")
     return {"user": payload}, 200
@@ -482,6 +485,7 @@ def set_user_suspension(
             }
         },
     )
+    invalidate_user_cache(oid)
     revoked_count = revoke_all_user_sessions(oid) if suspend else 0
     log_audit(
         db,
@@ -492,7 +496,7 @@ def set_user_suspension(
         {"revoked_sessions": revoked_count, "reason": str(reason or "").strip()[:300]},
         actor_role="admin",
     )
-    updated = db.users.find_one({"_id": oid})
+    updated = db.users.find_one({"_id": oid}, {"password_hash": 0})
     return {"user": public_user(updated), "revoked_sessions": revoked_count}, 200
 
 
@@ -520,7 +524,8 @@ def update_profile(user_doc: dict[str, Any], payload: dict[str, Any]) -> tuple[d
     updates["updated_at"] = utcnow()
     db = get_db()
     db.users.update_one({"_id": user_doc["_id"]}, {"$set": updates})
-    updated = db.users.find_one({"_id": user_doc["_id"]})
+    invalidate_user_cache(user_doc["_id"])
+    updated = db.users.find_one({"_id": user_doc["_id"]}, {"password_hash": 0})
     return {"user": public_user(updated)}, 200
 
 
@@ -528,18 +533,20 @@ def change_user_password(
     user_doc: dict[str, Any], current_password: str, new_password: str
 ) -> tuple[dict[str, Any] | None, str | None, int]:
     """Verify current password, enforce strength and non-reuse, clear must_change_password."""
-    if not current_password or not verify_password(user_doc.get("password_hash", ""), current_password):
+    db = get_db()
+    # Fetch fresh user doc from MongoDB because g.current_user omits password_hash.
+    fresh = db.users.find_one({"_id": user_doc["_id"]})
+    if not fresh or not current_password or not verify_password(fresh.get("password_hash", ""), current_password):
         return None, "Current password is incorrect.", 401
     pw_err = validate_password_strength(new_password)
     if pw_err:
         return None, pw_err, 400
-    if verify_password(user_doc.get("password_hash", ""), new_password):
+    if verify_password(fresh.get("password_hash", ""), new_password):
         return None, "New password must be different from the current password.", 400
 
     now = utcnow()
-    db = get_db()
     db.users.update_one(
-        {"_id": user_doc["_id"]},
+        {"_id": fresh["_id"]},
         {
             "$set": {
                 "password_hash": hash_password(new_password),
@@ -549,15 +556,16 @@ def change_user_password(
             }
         },
     )
-    revoke_all_user_sessions(user_doc["_id"])
+    invalidate_user_cache(fresh["_id"])
+    revoke_all_user_sessions(fresh["_id"])
     log_audit(
         db,
-        user_doc["_id"],
+        fresh["_id"],
         "auth.password_changed",
         "user",
-        user_doc["_id"],
-        {"cleared_bootstrap_flag": bool(user_doc.get("must_change_password", False))},
-        actor_role=user_doc["role"],
+        fresh["_id"],
+        {"cleared_bootstrap_flag": bool(fresh.get("must_change_password", False))},
+        actor_role=fresh["role"],
     )
     updated = db.users.find_one({"_id": user_doc["_id"]})
     return updated, None, 200

@@ -12,6 +12,7 @@ def ensure_indexes(db: Database) -> None:
     db.users.create_index([("username_norm", ASCENDING)], unique=True, name="uq_users_username_norm")
     db.users.create_index([("role", ASCENDING), ("faculty_status", ASCENDING)], name="idx_users_role_faculty")
     db.users.create_index([("status", ASCENDING)], name="idx_users_status")
+    db.users.create_index([("created_at", DESCENDING)], name="idx_users_created_desc")
 
     db.pending_registrations.create_index(
         [("email_norm", ASCENDING)], unique=True, name="uq_pending_email_norm"
@@ -39,7 +40,14 @@ def ensure_indexes(db: Database) -> None:
         name="idx_problems_vis_status_topic",
     )
     db.problems.create_index(
+        [("visibility", ASCENDING), ("status", ASCENDING), ("updated_at", DESCENDING)],
+        name="idx_problems_vis_status_updated",
+    )
+    db.problems.create_index(
         [("owner_id", ASCENDING), ("status", ASCENDING)], name="idx_problems_owner_status"
+    )
+    db.problems.create_index(
+        [("owner_id", ASCENDING), ("updated_at", DESCENDING)], name="idx_problems_owner_updated"
     )
     db.problems.create_index(
         [("difficulty", ASCENDING), ("status", ASCENDING)], name="idx_problems_diff_status"
@@ -92,6 +100,18 @@ def ensure_indexes(db: Database) -> None:
         name="idx_submissions_user_prob",
     )
     db.submissions.create_index(
+        [("user_id", ASCENDING), ("scope", ASCENDING), ("received_at", DESCENDING)],
+        name="idx_submissions_user_scope_recv",
+    )
+    db.submissions.create_index(
+        [("user_id", ASCENDING), ("scope", ASCENDING), ("verdict", ASCENDING), ("problem_id", ASCENDING)],
+        name="idx_submissions_user_scope_verdict_prob",
+    )
+    db.submissions.create_index(
+        [("test_id", ASCENDING), ("status", ASCENDING)],
+        name="idx_submissions_test_status",
+    )
+    db.submissions.create_index(
         [("scope", ASCENDING), ("verdict", ASCENDING), ("user_id", ASCENDING)],
         name="idx_submissions_scope_verdict",
     )
@@ -113,6 +133,10 @@ def ensure_indexes(db: Database) -> None:
         [("batch_id", ASCENDING), ("user_id", ASCENDING)],
         unique=True,
         name="uq_batch_membership",
+    )
+    db.batch_memberships.create_index(
+        [("batch_id", ASCENDING), ("status", ASCENDING)],
+        name="idx_batch_members_batch_status",
     )
     db.batch_memberships.create_index([("user_id", ASCENDING)], name="idx_batch_members_user")
 
@@ -146,12 +170,20 @@ def ensure_indexes(db: Database) -> None:
         name="uq_test_attempt_current",
     )
     db.test_attempts.create_index(
+        [("user_id", ASCENDING), ("created_at", DESCENDING)],
+        name="idx_test_attempts_user_created",
+    )
+    db.test_attempts.create_index(
         [("state", ASCENDING), ("deadline_at", ASCENDING)], name="idx_test_attempts_state_deadline"
     )
 
     db.exam_events.create_index(
         [("test_id", ASCENDING), ("attempt_id", ASCENDING), ("created_at", DESCENDING)],
         name="idx_exam_events_lookup",
+    )
+    db.exam_events.create_index(
+        [("test_id", ASCENDING), ("created_at", DESCENDING)],
+        name="idx_exam_events_test_created",
     )
 
     db.test_results.create_index(
@@ -167,5 +199,7 @@ def ensure_indexes(db: Database) -> None:
     db.public_contests.create_index(
         [("status", ASCENDING), ("start_at", ASCENDING)], name="idx_public_contests_sched"
     )
+    db.public_contests.create_index([("start_at", DESCENDING)], name="idx_public_contests_start_desc")
 
     db.worker_heartbeats.create_index([("worker_name", ASCENDING)], unique=True, name="uq_worker_name")
+    db.worker_heartbeats.create_index([("last_seen_at", DESCENDING)], name="idx_worker_last_seen")

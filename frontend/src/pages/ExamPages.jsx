@@ -117,20 +117,24 @@ export function TestLobbyPage() {
   const fullscreenSupported = Boolean(document.documentElement?.requestFullscreen);
 
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
     let delay = 3000;
     let timer;
     async function poll() {
-      try {
-        const res = await apiRequest(`/api/tests/${testId}/status`);
-        if (!active) return;
-        setStatus(res);
-        setError("");
-        delay = 3000;
-      } catch (e) {
-        if (!active) return;
-        setError(e.message);
-        delay = Math.min(12000, delay * 2);
+      if (!active) return;
+      if (!document.hidden) {
+        try {
+          const res = await apiRequest(`/api/tests/${testId}/status`, { signal: controller.signal });
+          if (!active) return;
+          setStatus(res);
+          setError("");
+          delay = 3000;
+        } catch (e) {
+          if (e.name === "AbortError" || !active) return;
+          setError(e.message);
+          delay = Math.min(12000, delay * 2);
+        }
       }
       if (active) timer = setTimeout(poll, delay);
     }
@@ -138,6 +142,7 @@ export function TestLobbyPage() {
     return () => {
       active = false;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [testId]);
 

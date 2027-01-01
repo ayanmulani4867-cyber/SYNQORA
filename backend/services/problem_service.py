@@ -333,6 +333,7 @@ def update_problem(actor: dict[str, Any], problem_id: str, payload: dict[str, An
 
     now = utcnow()
     db.problems.update_one({"_id": oid}, {"$set": {**data, "updated_at": now}})
+    _invalidate_public_topics_cache()
     updated = db.problems.find_one({"_id": oid})
     version_doc = _write_immutable_version(db, updated, hidden_cases, actor["_id"])
     updated = db.problems.find_one({"_id": oid})
@@ -366,6 +367,7 @@ def publish_problem(actor: dict[str, Any], problem_id: str) -> tuple[dict[str, A
         {"_id": oid},
         {"$set": {"status": "published", "updated_at": utcnow()}},
     )
+    _invalidate_public_topics_cache()
     updated = db.problems.find_one({"_id": oid})
     log_audit(db, actor["_id"], "problem.published", "problem", oid, {"visibility": updated["visibility"]}, actor_role=actor["role"])
     return {"problem": serialize_public_problem(updated, include_owner_meta=True)}, 200
@@ -386,9 +388,62 @@ def archive_problem(actor: dict[str, Any], problem_id: str) -> tuple[dict[str, A
         {"_id": oid},
         {"$set": {"status": "archived", "updated_at": utcnow()}},
     )
+    _invalidate_public_topics_cache()
     updated = db.problems.find_one({"_id": oid})
     log_audit(db, actor["_id"], "problem.archived", "problem", oid, {}, actor_role=actor["role"])
     return {"problem": serialize_public_problem(updated, include_owner_meta=True)}, 200
+
+
+def _invalidate_public_topics_cache() -> None:
+    try:
+        from backend.extensions import get_redis, redis_key
+        get_redis().delete(redis_key("cache", "public_topics"))
+    except Exception:
+        pass
+
+
+PROBLEM_LIST_PROJECTION = {
+    "title": 1,
+    "slug": 1,
+    "topic": 1,
+    "difficulty": 1,
+    "allowed_languages": 1,
+    "time_limit_ms": 1,
+    "memory_limit_mb": 1,
+    "checker_mode": 1,
+    "visibility": 1,
+    "status": 1,
+    "latest_version": 1,
+    "hidden_case_count": 1,
+    "owner_id": 1,
+    "updated_at": 1,
+    "created_at": 1,
+}
+
+
+def serialize_problem_summary(doc: dict[str, Any], include_owner_meta: bool = False, solved: bool = False) -> dict[str, Any]:
+    """Lean list serializer omitting bulky statements, formats, and sample cases."""
+    result = {
+        "id": str(doc["_id"]),
+        "title": doc["title"],
+        "slug": doc.get("slug", ""),
+        "topic": doc["topic"],
+        "difficulty": doc["difficulty"],
+        "allowed_languages": doc.get("allowed_languages", list(SUPPORTED_LANGUAGES)),
+        "time_limit_ms": doc.get("time_limit_ms", 1000),
+        "memory_limit_mb": doc.get("memory_limit_mb", 128),
+        "checker_mode": doc.get("checker_mode", "exact"),
+        "visibility": doc.get("visibility", "private"),
+        "status": doc.get("status", "draft"),
+        "latest_version": int(doc.get("latest_version", 1)),
+        "hidden_case_count": int(doc.get("hidden_case_count", 0)),
+        "solved": bool(solved),
+        "updated_at": iso_utc(doc.get("updated_at")),
+        "created_at": iso_utc(doc.get("created_at")),
+    }
+    if include_owner_meta:
+        result["owner_id"] = str(doc.get("owner_id", ""))
+    return result
 
 
 def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[str, Any]:
@@ -460,11 +515,25 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
 
     total = db.problems.count_documents(query)
     skip = (page - 1) * limit
-    docs = list(db.problems.find(query).sort("updated_at", -1).skip(skip).limit(limit))
+    docs = list(
+        db.problems.find(query, PROBLEM_LIST_PROJECTION)
+        .sort("updated_at", -1)
+        .skip(skip)
+        .limit(limit)
+    )
     include_owner = is_approved_faculty_or_admin(actor) and scope in {"mine", "bank"}
 
+    topics: list[str] | None = None
     if scope == "public":
         topics_query: dict[str, Any] = {"visibility": "public", "status": "published"}
+        try:
+            import json
+            from backend.extensions import get_redis, redis_key
+            raw_topics = get_redis().get(redis_key("cache", "public_topics"))
+            if raw_topics:
+                topics = json.loads(raw_topics)
+        except Exception:
+            pass
     elif actor and actor.get("role") == "admin":
         topics_query = {}
     elif scope == "mine" and actor:
@@ -473,11 +542,20 @@ def list_problems(actor: dict[str, Any] | None, args: dict[str, Any]) -> dict[st
         topics_query = {"$or": [{"owner_id": actor["_id"]}, {"visibility": "public", "status": "published"}]}
     else:
         topics_query = {"visibility": "public", "status": "published"}
-    topics = sorted(t for t in db.problems.distinct("topic", topics_query) if t)
+
+    if topics is None:
+        topics = sorted(t for t in db.problems.distinct("topic", topics_query) if t)
+        if scope == "public":
+            try:
+                import json
+                from backend.extensions import get_redis, redis_key
+                get_redis().set(redis_key("cache", "public_topics"), json.dumps(topics), ex=60)
+            except Exception:
+                pass
 
     return {
         "items": [
-            serialize_public_problem(d, include_owner_meta=include_owner, solved=(str(d["_id"]) in solved_ids))
+            serialize_problem_summary(d, include_owner_meta=include_owner, solved=(str(d["_id"]) in solved_ids))
             for d in docs
         ],
         "total": total,
@@ -605,4 +683,5 @@ def seed_sum_of_two_integers(actor_id: ObjectId | None = None) -> dict[str, Any]
     res = db.problems.insert_one(doc)
     doc["_id"] = res.inserted_id
     _write_immutable_version(db, doc, hidden_cases, actor_id)
+    _invalidate_public_topics_cache()
     return {"seeded": True, "problem_id": str(doc["_id"]), "title": doc["title"]}

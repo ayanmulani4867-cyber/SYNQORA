@@ -140,8 +140,20 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         if app.config.get("COOKIE_SECURE") and str(app.config.get("PUBLIC_ORIGIN", "")).startswith("http://"):
             app.logger.warning("COOKIE_SECURE is true while PUBLIC_ORIGIN uses http://; session cookies require HTTPS.")
 
+    app.json.sort_keys = False
+    _COMPRESSIBLE_TYPES = (
+        "text/",
+        "application/json",
+        "application/javascript",
+        "text/javascript",
+        "image/svg+xml",
+    )
+
+    _STATIC_GZIP_CACHE: dict[str, bytes] = {}
+
     @app.after_request
     def _security_headers(response):
+        import gzip
         from flask import request as req
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -158,6 +170,43 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             response.headers.setdefault(
                 "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
             )
+        # Safe Gzip compression for static assets & non-auth JSON responses (>= 512 bytes).
+        # Skip /api/auth/* so CSRF/session tokens are never compressed alongside reflected input.
+        mt = response.mimetype or ""
+        if (
+            not req.path.startswith("/api/auth/")
+            and response.status_code in {200, 201}
+            and "gzip" in (req.headers.get("Accept-Encoding") or "").lower()
+            and "Content-Encoding" not in response.headers
+            and any(mt.startswith(t) for t in _COMPRESSIBLE_TYPES)
+        ):
+            is_hashed_asset = req.path.startswith("/assets/") and len(_STATIC_GZIP_CACHE) < 128
+            if is_hashed_asset and req.path in _STATIC_GZIP_CACHE:
+                compressed = _STATIC_GZIP_CACHE[req.path]
+                response.direct_passthrough = False
+                response.set_data(compressed)
+                response.headers["Content-Encoding"] = "gzip"
+                response.headers["Content-Length"] = str(len(compressed))
+                vary_existing = response.headers.get("Vary", "")
+                vary_parts = {p.strip() for p in vary_existing.split(",") if p.strip()}
+                vary_parts.add("Accept-Encoding")
+                response.headers["Vary"] = ", ".join(sorted(vary_parts))
+                return response
+            if response.direct_passthrough:
+                response.direct_passthrough = False
+            raw = response.get_data()
+            if len(raw) >= 512:
+                compressed = gzip.compress(raw, compresslevel=5)
+                if len(compressed) < len(raw):
+                    if is_hashed_asset:
+                        _STATIC_GZIP_CACHE[req.path] = compressed
+                    response.set_data(compressed)
+                    response.headers["Content-Encoding"] = "gzip"
+                    response.headers["Content-Length"] = str(len(compressed))
+                    vary_existing = response.headers.get("Vary", "")
+                    vary_parts = {p.strip() for p in vary_existing.split(",") if p.strip()}
+                    vary_parts.add("Accept-Encoding")
+                    response.headers["Vary"] = ", ".join(sorted(vary_parts))
         return response
 
     @app.errorhandler(HTTPException)

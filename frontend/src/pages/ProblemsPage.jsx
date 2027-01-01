@@ -36,6 +36,7 @@ export default function ProblemsPage() {
   }, [inputQ, q, setParams]);
 
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
     async function load() {
       setLoading(true);
@@ -46,9 +47,10 @@ export default function ProblemsPage() {
       if (difficulty) qs.set("difficulty", difficulty);
       if (solved) qs.set("solved", solved);
       try {
-        const data = await apiRequest(`/api/problems?${qs}`);
+        const data = await apiRequest(`/api/problems?${qs}`, { signal: controller.signal });
         if (active) setRes(data);
       } catch (err) {
+        if (err.name === "AbortError") return;
         if (active) setError(err.message);
       } finally {
         if (active) setLoading(false);
@@ -57,6 +59,7 @@ export default function ProblemsPage() {
     load();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [q, topic, difficulty, solved, page]);
 

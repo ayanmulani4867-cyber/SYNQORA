@@ -564,7 +564,13 @@ def get_test_roster(actor: dict[str, Any], test_id: str) -> tuple[dict[str, Any]
 
     memberships = list(db.test_memberships.find({"test_id": oid}).sort("joined_at", -1))
     user_ids = [m["user_id"] for m in memberships]
-    users_map = {u["_id"]: u for u in db.users.find({"_id": {"$in": user_ids}})}
+    users_map = {
+        u["_id"]: u
+        for u in db.users.find(
+            {"_id": {"$in": user_ids}},
+            {"username": 1, "full_name": 1, "email": 1, "prn": 1, "roll_number": 1},
+        )
+    } if user_ids else {}
     roster = []
     for m in memberships:
         u = users_map.get(m["user_id"])

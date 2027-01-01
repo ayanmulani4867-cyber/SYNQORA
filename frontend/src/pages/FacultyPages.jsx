@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   Ban,
@@ -270,28 +270,52 @@ export function FacultyTestControlPage() {
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState("");
 
-  async function refresh() {
+  const refreshInFlightRef = useRef(false);
+  const testStateRef = useRef("");
+
+  async function refresh(signal) {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
-      const [td, rd, md] = await Promise.all([
-        apiRequest(`/api/tests/${id}`),
-        apiRequest(`/api/tests/${id}/roster`),
-        apiRequest(`/api/tests/${id}/monitor`),
+      const [td, rd, md, resData] = await Promise.all([
+        apiRequest(`/api/tests/${id}`, { signal }),
+        apiRequest(`/api/tests/${id}/roster`, { signal }),
+        apiRequest(`/api/tests/${id}/monitor`, { signal }),
+        apiRequest(`/api/tests/${id}/results`, { signal }).catch(() => null),
       ]);
       setTest(td.test);
+      testStateRef.current = td.test?.state || "";
       setRoster(rd.roster || []);
       setMonitor(md);
-      const resData = await apiRequest(`/api/tests/${id}/results`).catch(() => null);
       if (resData) setResults(resData.result);
       setError("");
     } catch (e) {
+      if (e.name === "AbortError") return;
       setError(e.message);
+    } finally {
+      refreshInFlightRef.current = false;
     }
   }
 
   useEffect(() => {
-    refresh();
-    const timer = setInterval(refresh, 4000);
-    return () => clearInterval(timer);
+    const controller = new AbortController();
+    let timer;
+    let active = true;
+    async function tick() {
+      if (!active) return;
+      if (!document.hidden) {
+        await refresh(controller.signal);
+      }
+      if (!active) return;
+      const done = ["completed", "cancelled"].includes(testStateRef.current);
+      timer = setTimeout(tick, done ? 25000 : 5000);
+    }
+    tick();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [id]);
 
   useEffect(() => {

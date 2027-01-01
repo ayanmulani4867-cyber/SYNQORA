@@ -311,7 +311,11 @@ def list_user_submissions(
             query["status"] = {"$in": ["queued", "grading"]}
         else:
             query["verdict"] = v
-    docs = list(db.submissions.find(query).sort("received_at", -1).limit(min(100, max(1, limit))))
+    docs = list(
+        db.submissions.find(query, {"source": 0})
+        .sort("received_at", -1)
+        .limit(min(100, max(1, limit)))
+    )
     prob_ids = list({d["problem_id"] for d in docs if d.get("problem_id")})
     title_map = (
         {p["_id"]: p["title"] for p in db.problems.find({"_id": {"$in": prob_ids}}, {"title": 1})}

@@ -679,21 +679,36 @@ export function AdminWorkerHealthPage() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [error, setError] = useState("");
 
-  async function load() {
+  async function load(signal) {
     try {
-      const res = await apiRequest("/api/admin/worker-health");
+      const res = await apiRequest("/api/admin/worker-health", { signal });
       setData(res);
       setError("");
     } catch (e) {
+      if (e.name === "AbortError") return;
       setError(e.message);
     }
   }
 
   useEffect(() => {
-    load();
-    if (!autoRefresh) return;
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
+    const controller = new AbortController();
+    let timer;
+    let active = true;
+    async function tick() {
+      if (!active) return;
+      if (!document.hidden) {
+        await load(controller.signal);
+      }
+      if (active && autoRefresh) {
+        timer = setTimeout(tick, 5000);
+      }
+    }
+    tick();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [autoRefresh]);
 
   return (
