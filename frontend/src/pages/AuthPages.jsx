@@ -54,7 +54,7 @@ function PasswordInput({ id, value, onChange, autoComplete = "current-password",
 }
 
 export function LoginPage() {
-  const { user, loading, login, logout, sessionMode } = useAuth();
+  const { user, loading, login, logout } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -99,7 +99,7 @@ export function LoginPage() {
     return (
       <AuthShell
         title="Already signed in"
-        subtitle={`This tab is currently signed in as ${user.username}${sessionMode === "tab_header" ? " (tab-isolated)" : ""}.`}
+        subtitle={`This tab is currently signed in as ${user.username}.`}
       >
         <div className="cz-form-grid">
           <button
@@ -117,7 +117,7 @@ export function LoginPage() {
               setSwitchMode(true);
             }}
           >
-            Sign in to another account (isolated tab)
+            Sign in to another account
           </button>
           <button type="button" className="cz-btn cz-btn-secondary" disabled={busy} onClick={handleSignOut}>
             {busy ? "Signing out…" : "Sign Out"}
@@ -129,7 +129,7 @@ export function LoginPage() {
 
   return (
     <AuthShell
-      title={switchMode ? "Isolated tab sign-in" : "Sign in to SYNQORA"}
+      title="Sign in to SYNQORA"
       subtitle="Use your verified email or username."
     >
       <form className="cz-form-grid" onSubmit={onSubmit}>
@@ -156,25 +156,6 @@ export function LoginPage() {
             onChange={(e) => setPassword(e.target.value)}
           />
         </div>
-        <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: "0.82rem", color: "var(--cz-text-secondary)" }}>
-          <input
-            id="login-isolated"
-            type="checkbox"
-            checked={isolated}
-            onChange={(e) => setIsolated(e.target.checked)}
-            style={{ marginTop: 2 }}
-          />
-          <span>
-            Keep this login isolated to this tab (same-browser multi-account)
-          </span>
-        </label>
-        {isolated && (
-          <div className="cz-alert cz-alert-info" style={{ fontSize: "0.8rem" }}>
-            <div>
-              This tab uses an independent server-issued token in <code>sessionStorage</code> so it does not overwrite cookies in other tabs. For maximum protection against browser script attacks, prefer separate browser profiles with default cookie sessions.
-            </div>
-          </div>
-        )}
         <button type="submit" className="cz-btn cz-btn-primary" disabled={busy}>
           {busy ? "Signing in…" : "Sign In"}
         </button>

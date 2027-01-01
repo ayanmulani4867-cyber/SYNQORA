@@ -226,7 +226,7 @@ describe("frontend authentication & multi-account isolation", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: /Already signed in/i })).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: /Sign in to another account \(isolated tab\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Sign in to another account/i }));
 
     fireEvent.change(screen.getByLabelText(/Email or Username/i), { target: { value: "bob" } });
     fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: "Passw0rd1!" } });
