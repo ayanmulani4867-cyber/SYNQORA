@@ -15,6 +15,7 @@ from pymongo.errors import DuplicateKeyError
 from backend.extensions import get_db, get_redis, redis_key
 from backend.security import check_rate_limit, iso_utc, parse_object_id, utcnow
 from backend.services.grading_service import grade_against_cases
+from backend.services.harness_service import wrap_source_for_execution
 from backend.services.problem_service import SUPPORTED_LANGUAGES
 from backend.services.queue_service import (
     claim_job_lease,
@@ -51,6 +52,7 @@ _PROBLEM_EXEC_PROJECTION = {
     "memory_limit_mb": 1,
     "latest_version": 1,
     "sample_cases": 1,
+    "function_spec": 1,
 }
 
 _VERSION_EXEC_PROJECTION = {
@@ -59,6 +61,7 @@ _VERSION_EXEC_PROJECTION = {
     "memory_limit_mb": 1,
     "checker_mode": 1,
     "hidden_case_count": 1,
+    "function_spec": 1,
 }
 
 
@@ -309,9 +312,12 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
     if sync_enabled and time_limit_ms <= 8000 and _SYNC_EXEC_SEM.acquire(blocking=False):
         try:
             try:
+                exec_source = wrap_source_for_execution(
+                    language, source, prob.get("function_spec") if prob else None
+                )
                 res = runner.execute(
                     language=language,
-                    source_code=source,
+                    source_code=exec_source,
                     stdin=stdin,
                     time_limit_ms=time_limit_ms,
                     memory_limit_mb=memory_limit_mb,
@@ -492,10 +498,13 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
                     {"case_index": 1, "input": 1, "expected_output": 1, "_id": 0},
                 ).sort("case_index", 1)
             )
+            exec_source = wrap_source_for_execution(
+                language, source, version_doc.get("function_spec")
+            )
             graded = grade_against_cases(
                 runner=runner,
                 language=language,
-                source_code=source,
+                source_code=exec_source,
                 hidden_cases=hidden_cases,
                 time_limit_ms=time_limit_ms,
                 memory_limit_mb=memory_limit_mb,
@@ -671,9 +680,16 @@ def process_grading_job(
                 return "missing"
             db.runs.update_one({"_id": ref_oid}, {"$set": {"status": "running"}})
             try:
+                prob_spec = None
+                if run_doc.get("problem_id"):
+                    p_meta = db.problems.find_one({"_id": run_doc["problem_id"]}, {"function_spec": 1})
+                    prob_spec = p_meta.get("function_spec") if p_meta else None
+                exec_source = wrap_source_for_execution(
+                    run_doc["language"], run_doc["source"], prob_spec
+                )
                 res = runner.execute(
                     language=run_doc["language"],
-                    source_code=run_doc["source"],
+                    source_code=exec_source,
                     stdin=run_doc.get("stdin", ""),
                     time_limit_ms=int(run_doc.get("time_limit_ms", 2000)),
                     memory_limit_mb=int(run_doc.get("memory_limit_mb", 128)),
@@ -800,10 +816,13 @@ def process_grading_job(
             else:
                 concurrency = 1
             try:
+                exec_source = wrap_source_for_execution(
+                    sub_doc["language"], sub_doc["source"], version_doc.get("function_spec")
+                )
                 graded = grade_against_cases(
                     runner=runner,
                     language=sub_doc["language"],
-                    source_code=sub_doc["source"],
+                    source_code=exec_source,
                     hidden_cases=hidden_cases,
                     time_limit_ms=int(version_doc.get("time_limit_ms", 1000)),
                     memory_limit_mb=int(version_doc.get("memory_limit_mb", 128)),

@@ -408,3 +408,44 @@ export function programReadsStdin(language, source) {
   }
   return false;
 }
+
+export function programDefinesFunction(language, source, functionSpec) {
+  if (!functionSpec) return false;
+  const code = String(source || "");
+  if (!code.trim()) return false;
+  if (language === "python") {
+    return /^\s*def\s+[A-Za-z_]\w*\s*\(/m.test(code);
+  }
+  if (language === "c" || language === "cpp") {
+    return /^\s*(?:(?:static|inline|public|private|protected)\s+)*(?:long\s+long|long|int)\s+[A-Za-z_]\w*\s*\([^;{}]*\)\s*\{/m.test(code);
+  }
+  if (language === "java") {
+    return /\b(?:public\s+)?class\s+Solution\b/.test(code) && /\b(?:int|long)\s+[A-Za-z_]\w*\s*\([^;{}]*\)\s*\{/.test(code);
+  }
+  return false;
+}
+
+export function formatFunctionSignature(language, functionSpec) {
+  if (!functionSpec?.name || !Array.isArray(functionSpec?.params)) return "";
+  const { name, params, return_type: retType = "int" } = functionSpec;
+  const pyArgs = params.map((p) => p.name).join(", ");
+  const cType = (t) => (t === "long" ? "long long" : "int");
+  const jType = (t) => (t === "long" ? "long" : "int");
+  const cArgs = params.map((p) => `${cType(p.type)} ${p.name}`).join(", ");
+  const jArgs = params.map((p) => `${jType(p.type)} ${p.name}`).join(", ");
+
+  if (language === "python") {
+    return `def ${name}(${pyArgs}):`;
+  }
+  if (language === "c") {
+    return `${cType(retType)} ${name}(${cArgs})`;
+  }
+  if (language === "cpp") {
+    return `class Solution { public: ${cType(retType)} ${name}(${cArgs}); };`;
+  }
+  if (language === "java") {
+    return `class Solution { public ${jType(retType)} ${name}(${jArgs}) }`;
+  }
+  return "";
+}
+

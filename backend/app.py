@@ -63,6 +63,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         try:
             with app.app_context():
                 from backend.services.problem_service import (
+                    ensure_beginner_function_specs,
                     repair_malformed_sample_addition_problem,
                     seed_beginner_problems,
                 )
@@ -76,6 +77,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                         "Repaired malformed sample/hidden cases on 'Addition of Two Numbers' (v%s).",
                         rep.get("version"),
                     )
+                upgraded = ensure_beginner_function_specs()
+                if upgraded:
+                    app.logger.info("Attached function_spec metadata to %d problem(s).", upgraded)
         except Exception as exc:
             app.logger.warning("Beginner problem auto-seed skipped on startup: %s", exc)
 

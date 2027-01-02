@@ -22,11 +22,13 @@ import { ThemeToggle, useTheme } from "../context/ThemeContext.jsx";
 import { getSwrData, getSwrGen, makeSwrScope, setSwrData } from "../swrCache.js";
 import {
   ConfirmModal,
+  formatFunctionSignature,
   formatRunOutcome,
   formatVerdict,
   InlineCodeText,
   inspectStdinWarnings,
   normalizeSampleOutput,
+  programDefinesFunction,
   programReadsStdin,
   SkeletonRows,
   useToast,
@@ -856,9 +858,20 @@ export default function PracticeWorkspace() {
             <InlineCodeText text={problem.statement} />
           </p>
 
-          <div className="cz-alert cz-alert-info" style={{ marginTop: 16 }}>
+          {problem.function_spec && (
+            <div className="cz-alert cz-alert-info" style={{ marginTop: 16 }}>
+              <div>
+                <strong>Function mode (no manual input needed):</strong> Define this function and <code>return</code> the answer — no <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code> required (full <code>stdin/stdout</code> programs also work).
+                <pre className="cz-sample-box" style={{ marginTop: 8, padding: "8px 10px" }}>
+                  {formatFunctionSignature(language, problem.function_spec)}
+                </pre>
+              </div>
+            </div>
+          )}
+
+          <div className="cz-alert cz-alert-info" style={{ marginTop: 12 }}>
             <div>
-              <strong>Java requirement:</strong> Name your public entry class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank. <strong>Output tip:</strong> print only the final answer (avoid prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>).
+              <strong>Java requirement:</strong> Use <code>class Solution</code> (function mode) or public class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank. <strong>Output tip:</strong> print only the final answer (avoid prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>).
             </div>
           </div>
 
@@ -1232,9 +1245,9 @@ export default function PracticeWorkspace() {
                       </div>
                     )}
 
-                    {matchedSampleIdx >= 0 && matchedSamplePass === true && exactRunStdin.trim() !== "" && source.trim() !== "" && !programReadsStdin(language, source) && (
+                    {matchedSampleIdx >= 0 && matchedSamplePass === true && exactRunStdin.trim() !== "" && source.trim() !== "" && !programReadsStdin(language, source) && !programDefinesFunction(language, source, problem?.function_spec) && (
                       <div className="cz-ide-input-warn" role="note" style={{ borderRadius: 6, border: "1px solid rgba(245, 158, 11, 0.35)" }}>
-                        <strong>Heads up:</strong> Your code does not read from standard input (<code>stdin</code>). Hardcoded values (like <code>n = 3</code>) can match Sample {matchedSampleIdx + 1} but will fail hidden test cases on Submit — read input dynamically (e.g. <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code>).
+                        <strong>Heads up:</strong> Your code does not read input or define a function. Hardcoded values (like <code>n = 3</code>) can match Sample {matchedSampleIdx + 1} but will fail hidden test cases on Submit{problem?.function_spec ? <> — define <code>{formatFunctionSignature(language, problem.function_spec)}</code> and <code>return</code> the answer, or read <code>stdin</code>.</> : <> — read input dynamically (e.g. <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code>).</>}
                       </div>
                     )}
 
@@ -1347,13 +1360,13 @@ export default function PracticeWorkspace() {
 
                     {subResult.verdict === "wrong_answer" && (
                       <div style={{ fontSize: "0.8rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-text-secondary)" }}>
-                        {sampleCases.some((c) => String(c.input ?? "").trim() !== "") && source.trim() !== "" && !programReadsStdin(language, source) ? (
+                        {sampleCases.some((c) => String(c.input ?? "").trim() !== "") && source.trim() !== "" && !programReadsStdin(language, source) && !programDefinesFunction(language, source, problem?.function_spec) ? (
                           <>
-                            <strong>Your code does not read from standard input (<code>stdin</code>).</strong> Do not hardcode values like <code>n = 3</code> or <code>a = 10</code> — the judge feeds different hidden test values automatically. Read them using <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code> and print only the final answer.
+                            <strong>Your code does not define a function or read <code>stdin</code>.</strong> Do not hardcode values like <code>n = 3</code> or <code>a = 10</code> — {problem?.function_spec ? <>define <code>{formatFunctionSignature(language, problem.function_spec)}</code> and <code>return</code> the result</> : <>read test values using <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code></>}.
                           </>
                         ) : (
                           <>
-                            Output did not match expected output on {subResult.total_count - subResult.passed_count} test case(s). Print only the answer (no prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>), check edge cases (0, negatives, large values), and avoid extra spaces or blank lines.
+                            Output did not match expected output on {subResult.total_count - subResult.passed_count} test case(s). Print or return only the answer (no prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>), check edge cases (0, negatives, large values), and avoid extra spaces or blank lines.
                           </>
                         )}
                       </div>

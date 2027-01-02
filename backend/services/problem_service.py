@@ -126,6 +126,11 @@ def _validate_problem_payload(payload: dict[str, Any], require_hidden: bool = Fa
     if visibility not in VISIBILITIES:
         visibility = "private"
 
+    from backend.services.harness_service import validate_function_spec
+    func_spec, spec_err = validate_function_spec(payload.get("function_spec"))
+    if spec_err:
+        return None, [], spec_err
+
     data = {
         "title": title,
         "slug": _slugify(title),
@@ -142,6 +147,8 @@ def _validate_problem_payload(payload: dict[str, Any], require_hidden: bool = Fa
         "sample_cases": sample_cases,
         "visibility": visibility,
     }
+    if func_spec is not None:
+        data["function_spec"] = func_spec
     return data, hidden_cases, None
 
 
@@ -169,6 +176,7 @@ def serialize_public_problem(doc: dict[str, Any], include_owner_meta: bool = Fal
             }
             for c in doc.get("sample_cases", [])
         ],
+        "function_spec": doc.get("function_spec"),
         "visibility": doc.get("visibility", "private"),
         "status": doc.get("status", "draft"),
         "latest_version": int(doc.get("latest_version", 1)),
@@ -200,6 +208,7 @@ def _write_immutable_version(db, problem_doc: dict[str, Any], hidden_cases: list
         "memory_limit_mb": problem_doc["memory_limit_mb"],
         "checker_mode": problem_doc.get("checker_mode", "exact"),
         "sample_cases": problem_doc["sample_cases"],
+        "function_spec": problem_doc.get("function_spec"),
         "hidden_case_count": len(hidden_cases),
         "created_by": str(actor_id),
         "created_at": now,
@@ -321,6 +330,7 @@ def update_problem(actor: dict[str, Any], problem_id: str, payload: dict[str, An
         "memory_limit_mb": payload.get("memory_limit_mb", existing["memory_limit_mb"]),
         "checker_mode": payload.get("checker_mode", existing.get("checker_mode", "exact")),
         "sample_cases": payload.get("sample_cases", existing["sample_cases"]),
+        "function_spec": payload.get("function_spec", existing.get("function_spec")),
         "visibility": payload.get("visibility", existing["visibility"]),
         "hidden_cases": payload.get("hidden_cases"),
     }
@@ -858,6 +868,11 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "sample_cases": [
             {"input": "10 20\n", "output": "30", "explanation": "10 + 20 = 30."}
         ],
+        "function_spec": {
+            "name": "add",
+            "params": [{"name": "a", "type": "int"}, {"name": "b", "type": "int"}],
+            "return_type": "int",
+        },
         "hidden_cases": [
             {"input": "0 0\n", "output": "0"},
             {"input": "-5 10\n", "output": "5"},
@@ -886,6 +901,11 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "sample_cases": [
             {"input": "20 10\n", "output": "10", "explanation": "20 - 10 = 10."}
         ],
+        "function_spec": {
+            "name": "subtract",
+            "params": [{"name": "a", "type": "int"}, {"name": "b", "type": "int"}],
+            "return_type": "int",
+        },
         "hidden_cases": [
             {"input": "10 20\n", "output": "-10"},
             {"input": "0 0\n", "output": "0"},
@@ -914,6 +934,11 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "sample_cases": [
             {"input": "5 4\n", "output": "20", "explanation": "5 * 4 = 20."}
         ],
+        "function_spec": {
+            "name": "multiply",
+            "params": [{"name": "a", "type": "int"}, {"name": "b", "type": "int"}],
+            "return_type": "int",
+        },
         "hidden_cases": [
             {"input": "0 99\n", "output": "0"},
             {"input": "-6 7\n", "output": "-42"},
@@ -942,6 +967,11 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "sample_cases": [
             {"input": "6\n", "output": "36", "explanation": "6 * 6 = 36."}
         ],
+        "function_spec": {
+            "name": "square",
+            "params": [{"name": "n", "type": "int"}],
+            "return_type": "int",
+        },
         "hidden_cases": [
             {"input": "0\n", "output": "0"},
             {"input": "-7\n", "output": "49"},
@@ -970,6 +1000,11 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "sample_cases": [
             {"input": "3\n", "output": "27", "explanation": "3 * 3 * 3 = 27."}
         ],
+        "function_spec": {
+            "name": "cube",
+            "params": [{"name": "n", "type": "int"}],
+            "return_type": "int",
+        },
         "hidden_cases": [
             {"input": "0\n", "output": "0"},
             {"input": "-3\n", "output": "-27"},
@@ -1092,5 +1127,41 @@ def repair_malformed_sample_addition_problem(actor: dict[str, Any] | None = None
         "problem_id": str(doc["_id"]),
         "version": body["problem"]["latest_version"],
     }
+
+
+_DEFAULT_FUNCTION_SPECS: dict[str, dict[str, Any]] = {
+    _slugify(spec["title"]): spec["function_spec"]
+    for spec in BEGINNER_PROBLEMS
+    if spec.get("function_spec")
+}
+_DEFAULT_FUNCTION_SPECS["addition-of-two-numbers"] = {
+    "name": "add",
+    "params": [{"name": "a", "type": "int"}, {"name": "b", "type": "int"}],
+    "return_type": "int",
+}
+
+
+def ensure_beginner_function_specs(actor: dict[str, Any] | None = None) -> int:
+    """Idempotently attach function_spec metadata to the 6 beginner/basic problems if missing.
+
+    Preserves version history and skips any problem that already has a function_spec.
+    """
+    db = get_db()
+    upgraded = 0
+    for slug, fn_spec in _DEFAULT_FUNCTION_SPECS.items():
+        doc = db.problems.find_one({"slug": slug})
+        if not doc or doc.get("function_spec"):
+            continue
+        if actor is None:
+            actor = db.users.find_one({"role": "admin", "status": "active"}, sort=[("created_at", 1)])
+            if actor is None:
+                return upgraded
+        if actor.get("role") != "admin":
+            raise RuntimeError("ensure_beginner_function_specs requires an admin actor.")
+        _, status = update_problem(actor, str(doc["_id"]), {"function_spec": fn_spec})
+        if status == 200:
+            upgraded += 1
+    return upgraded
+
 
 
