@@ -21,7 +21,10 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { ThemeToggle, useTheme } from "../context/ThemeContext.jsx";
 import { getSwrData, getSwrGen, makeSwrScope, setSwrData } from "../swrCache.js";
 import {
+  compareSampleOutput,
   ConfirmModal,
+  formatCheckerMode,
+  formatExecutionMode,
   formatFunctionSignature,
   formatRunOutcome,
   formatSampleCall,
@@ -450,7 +453,8 @@ export default function PracticeWorkspace() {
       : liveCustom;
     const inputSource = usingSample ? "sample" : "custom";
 
-    if (!usingSample && runStdin.trim() === "" && programReadsStdin(language, currentSource)) {
+    const isStandalone = problemRef.current?.execution_mode === "standalone";
+    if (!isStandalone && !usingSample && runStdin.trim() === "" && programReadsStdin(language, currentSource)) {
       const msg =
         samples.length > 0
           ? "Custom Input is empty. Enter input values (e.g. 10 on line 1, 20 on line 2), click Load Sample 1, or switch to the Sample Input tab."
@@ -705,8 +709,12 @@ export default function PracticeWorkspace() {
       : -1;
   const matchedSamplePass =
     matchedSampleIdx >= 0
-      ? normalizeSampleOutput(consoleOut.stdout, problem.checker_mode) ===
-      normalizeSampleOutput(problem.sample_cases[matchedSampleIdx].output, problem.checker_mode)
+      ? compareSampleOutput(
+        consoleOut.stdout,
+        problem.sample_cases[matchedSampleIdx].output,
+        problem.checker_mode,
+        problem.checker_config
+      )
       : null;
 
   let sampleDiffHint = "";
@@ -851,20 +859,33 @@ export default function PracticeWorkspace() {
           <h1 style={{ fontSize: "1.3rem", fontWeight: 700, letterSpacing: "-0.02em" }}>{problem.title}</h1>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: "0.8rem", color: "var(--cz-text-muted)", margin: "6px 0 18px" }}>
             <span>Topic: {problem.topic}</span>
+            <span>Mode: {formatExecutionMode(problem.execution_mode)}</span>
             <span>Time: {(problem.time_limit_ms / 1000).toFixed(1)} s</span>
             <span>Memory: {problem.memory_limit_mb} MB</span>
-            <span>Checker: {problem.checker_mode === "token" ? "Token" : "Exact"}</span>
+            <span>Checker: {formatCheckerMode(problem.checker_mode, problem.checker_config)}</span>
           </div>
 
           <p style={{ whiteSpace: "pre-wrap", fontSize: "0.93rem", lineHeight: 1.65, color: "var(--cz-text)" }}>
             <InlineCodeText text={problem.statement} />
           </p>
 
-          {problem.function_spec && (
+          {problem.execution_mode === "standalone" && (
+            <div className="cz-alert cz-alert-info" style={{ marginTop: 16 }}>
+              <div>
+                <strong>Standalone mode:</strong> Write any complete program (variables, one-liner, loop, function, or class) that prints the expected output. No <code>input()</code> or predefined template is required.
+              </div>
+            </div>
+          )}
+
+          {problem.function_spec && !["standalone", "stdin"].includes(problem.execution_mode) && (
             <div className="cz-alert cz-alert-info" style={{ marginTop: 16 }}>
               <div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                  <strong>Function mode (recommended — no manual input needed):</strong>
+                  <strong>
+                    {problem.execution_mode === "function"
+                      ? "Function mode (required for this problem):"
+                      : "Function mode (recommended — no manual input needed):"}
+                  </strong>
                   <button
                     type="button"
                     className="cz-btn cz-btn-secondary cz-btn-sm"
@@ -881,13 +902,14 @@ export default function PracticeWorkspace() {
                   {formatSampleCall(problem.function_spec, sampleCases[0]) && (
                     <>Example call: <code className="cz-inline-code">{formatSampleCall(problem.function_spec, sampleCases[0])}</code> · </>
                   )}
-                  Return the result for <strong>any</strong> input passed in (hidden tests check 0, negatives, and larger numbers automatically). Full <code>stdin/stdout</code> programs also work.
+                  Return the result for <strong>any</strong> input passed in (hidden tests check edge cases automatically).
+                  {problem.execution_mode !== "function" && <> Full <code>stdin/stdout</code> programs also work.</>}
                 </div>
               </div>
             </div>
           )}
 
-          {(!problem.function_spec || language === "java") && (
+          {((!problem.function_spec || ["standalone", "stdin"].includes(problem.execution_mode)) || language === "java") && (
             <div className="cz-alert cz-alert-info" style={{ marginTop: 12 }}>
               <div>
                 <strong>Java requirement:</strong> Use <code>class Solution</code> (function mode) or public class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank. <strong>Output tip:</strong> return or print only the final answer (no prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>).
@@ -1265,7 +1287,7 @@ export default function PracticeWorkspace() {
                       </div>
                     )}
 
-                    {matchedSampleIdx >= 0 && matchedSamplePass === true && exactRunStdin.trim() !== "" && source.trim() !== "" && !programReadsStdin(language, source) && !programDefinesFunction(language, source, problem?.function_spec) && (
+                    {matchedSampleIdx >= 0 && matchedSamplePass === true && problem?.execution_mode !== "standalone" && exactRunStdin.trim() !== "" && source.trim() !== "" && !programReadsStdin(language, source) && !programDefinesFunction(language, source, problem?.function_spec) && (
                       <div className="cz-ide-input-warn" role="note" style={{ borderRadius: 6, border: "1px solid rgba(245, 158, 11, 0.35)" }}>
                         <strong>Heads up:</strong> Your code does not read input or define a function. Hardcoded values (like <code>n = 3</code>) can match Sample {matchedSampleIdx + 1} but will fail hidden test cases on Submit{problem?.function_spec ? <> — define <code>{formatFunctionSignature(language, problem.function_spec)}</code> and <code>return</code> the answer, or read <code>stdin</code>.</> : <> — read input dynamically (e.g. <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code>).</>}
                       </div>
@@ -1380,7 +1402,7 @@ export default function PracticeWorkspace() {
 
                     {subResult.verdict === "wrong_answer" && (
                       <div style={{ fontSize: "0.8rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-text-secondary)" }}>
-                        {sampleCases.some((c) => String(c.input ?? "").trim() !== "") && source.trim() !== "" && !programReadsStdin(language, source) && !programDefinesFunction(language, source, problem?.function_spec) ? (
+                        {problem?.execution_mode !== "standalone" && sampleCases.some((c) => String(c.input ?? "").trim() !== "") && source.trim() !== "" && !programReadsStdin(language, source) && !programDefinesFunction(language, source, problem?.function_spec) ? (
                           <>
                             <strong>Your code does not define a function or read <code>stdin</code>.</strong> Do not hardcode values like <code>n = 3</code> or <code>a = 10</code> — {problem?.function_spec ? <>define <code>{formatFunctionSignature(language, problem.function_spec)}</code> and <code>return</code> the result</> : <>read test values using <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code></>}.
                           </>

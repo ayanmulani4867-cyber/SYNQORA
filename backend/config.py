@@ -123,6 +123,9 @@ def load_config(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         "ONLINECOMPILER_URL": os.environ.get(
             "ONLINECOMPILER_URL", "https://api.onlinecompiler.io/api/run-code-sync/"
         ).strip(),
+        "ONLINECOMPILER_RUN_TESTS_URL": os.environ.get(
+            "ONLINECOMPILER_RUN_TESTS_URL", ""
+        ).strip(),
         "ONLINECOMPILER_PYTHON": os.environ.get("ONLINECOMPILER_PYTHON", "python-3.14").strip(),
         "ONLINECOMPILER_C": os.environ.get("ONLINECOMPILER_C", "gcc-15").strip(),
         "ONLINECOMPILER_CPP": os.environ.get("ONLINECOMPILER_CPP", "g++-15").strip(),

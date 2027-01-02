@@ -228,16 +228,33 @@ def test_practice_run_and_submission_verdicts_permanent_fail_and_poison_pill(app
             self._fn = fn
 
         def post(self, url, headers=None, json=None, timeout=None):
-            return self._fn(json)
+            return self._fn(url, json)
 
-    def _adder(payload):
-        if "BAD_SYNTAX" in payload["code"]:
+    def _adder(url, payload):
+        code = payload["code"]
+        if url.endswith("/api/run-tests/"):
+            tests_out = []
+            for t in payload["tests"]:
+                if "BAD_SYNTAX" in code:
+                    tests_out.append({"verdict": "runtime_error", "hidden": False, "time": "0.02", "memory": "12000", "output": "", "error": "SyntaxError: invalid syntax", "truncated": False})
+                elif "DIV_ZERO" in code:
+                    tests_out.append({"verdict": "runtime_error", "hidden": False, "time": "0.03", "memory": "12000", "output": "", "error": "Traceback (most recent call last):\nZeroDivisionError: division by zero", "truncated": False})
+                elif "LOOP" in code:
+                    tests_out.append({"verdict": "time_limit_exceeded", "hidden": False, "time": "1.01", "memory": "12000", "output": "", "error": "", "truncated": False})
+                elif "WRONG" in code:
+                    tests_out.append({"verdict": "wrong_answer", "hidden": False, "time": "0.01", "memory": "12000", "output": "999\n", "error": "", "truncated": False})
+                else:
+                    parts = t["input"].strip().split()
+                    ans = str(int(parts[0]) + int(parts[1])) + "\n"
+                    tests_out.append({"verdict": "accepted", "hidden": False, "time": "0.02", "memory": "12000", "output": ans, "error": "", "truncated": False})
+            return _OcResp(200, {"verdict": tests_out[0]["verdict"], "compile_error": None, "tests": tests_out})
+        if "BAD_SYNTAX" in code:
             return _OcResp(200, {"status": "error", "exit_code": 1, "time": "0.02", "error": "SyntaxError: invalid syntax"})
-        if "DIV_ZERO" in payload["code"]:
+        if "DIV_ZERO" in code:
             return _OcResp(200, {"status": "error", "exit_code": 1, "time": "0.03", "error": "Traceback (most recent call last):\nZeroDivisionError: division by zero"})
-        if "LOOP" in payload["code"]:
+        if "LOOP" in code:
             return _OcResp(200, {"status": "error", "exit_code": 124, "time": "1.01", "error": ""})
-        if "WRONG" in payload["code"]:
+        if "WRONG" in code:
             return _OcResp(200, {"status": "success", "exit_code": 0, "time": "0.01", "output": "999\n"})
         parts = payload["input"].strip().split()
         ans = str(int(parts[0]) + int(parts[1])) + "\n"

@@ -318,11 +318,11 @@ const VERDICT_LABELS = {
   runtime_error: "Runtime Error",
   timeout: "Time Limit Exceeded",
   memory_limit: "Memory Limit Exceeded",
-  infra_error: "Infrastructure Error",
+  infra_error: "Internal Judge Error",
   queued: "Queued",
   grading: "Grading…",
   running: "Running…",
-  failed: "Infrastructure Error",
+  failed: "Internal Judge Error",
 };
 
 export function formatRunOutcome(outcome) {
@@ -333,6 +333,28 @@ export function formatRunOutcome(outcome) {
 export function formatVerdict(verdict, status = "") {
   const key = String(verdict || status || "").trim().toLowerCase();
   return VERDICT_LABELS[key] || (key ? key.replace(/_/g, " ") : "Pending");
+}
+
+export function formatExecutionMode(mode) {
+  const m = String(mode || "auto").trim().toLowerCase();
+  if (m === "standalone") return "Standalone";
+  if (m === "stdin") return "Standard I/O";
+  if (m === "function") return "Function Mode";
+  return "Auto (Function / I/O)";
+}
+
+export function formatCheckerMode(mode, checkerConfig = null) {
+  const m = String(mode || "exact").trim().toLowerCase();
+  if (m === "token") return "Token";
+  if (m === "float") return `Float (±${checkerConfig?.float_tolerance ?? 1e-6})`;
+  if (m === "json") return "JSON / Structured";
+  if (m === "unordered_tokens") return "Unordered Tokens";
+  if (m === "unordered_lines") return "Unordered Lines";
+  if (m === "numeric_set") return "Unordered Array";
+  if (m === "case_insensitive") return "Case-Insensitive";
+  if (m === "one_of") return "Multiple Valid Answers";
+  if (m === "regex") return "Regex Pattern";
+  return "Exact";
 }
 
 export function verdictBadgeClass(value) {
@@ -352,13 +374,108 @@ export function normalizeSampleOutput(text, checkerMode = "exact") {
   if (normalized.endsWith("\n")) {
     normalized = normalized.slice(0, -1);
   }
-  if (checkerMode === "token") {
+  if (checkerMode === "token" || checkerMode === "unordered_tokens") {
     return normalized.trim().replace(/\s+/g, " ");
+  }
+  if (checkerMode === "case_insensitive") {
+    return normalized.trim().replace(/\s+/g, " ").toLowerCase();
   }
   return normalized
     .split("\n")
     .map((line) => line.replace(/[ \t]+$/, ""))
     .join("\n");
+}
+
+function floatsClose(a, b, tol) {
+  if (Number.isNaN(a) || Number.isNaN(b)) return false;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return a === b;
+  return Math.abs(a - b) <= Math.max(tol, tol * Math.max(Math.abs(a), Math.abs(b)));
+}
+
+function deepEqualWithTol(a, b, tol) {
+  if (typeof a === "boolean" || typeof b === "boolean") return a === b;
+  if (typeof a === "number" && typeof b === "number") return floatsClose(a, b, tol);
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => deepEqualWithTol(v, b[i], tol));
+  }
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const ka = Object.keys(a).sort();
+    const kb = Object.keys(b).sort();
+    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && deepEqualWithTol(a[k], b[k], tol));
+  }
+  return a === b;
+}
+
+export function compareSampleOutput(actual, expected, checkerMode = "exact", checkerConfig = null) {
+  const mode = String(checkerMode || "exact").trim().toLowerCase();
+  const tol = Number(checkerConfig?.float_tolerance ?? 1e-6);
+
+  if (mode === "exact" || mode === "token" || mode === "case_insensitive") {
+    return normalizeSampleOutput(actual, mode) === normalizeSampleOutput(expected, mode);
+  }
+  if (mode === "float") {
+    const aToks = normalizeSampleOutput(actual, "token").split(" ").filter(Boolean);
+    const eToks = normalizeSampleOutput(expected, "token").split(" ").filter(Boolean);
+    if (aToks.length !== eToks.length) return false;
+    return aToks.every((tok, idx) => {
+      const an = Number(tok);
+      const en = Number(eToks[idx]);
+      if (Number.isNaN(an) || Number.isNaN(en)) return tok === eToks[idx];
+      return floatsClose(an, en, tol);
+    });
+  }
+  if (mode === "json") {
+    try {
+      const ja = JSON.parse(normalizeSampleOutput(actual, "exact").trim());
+      const je = JSON.parse(normalizeSampleOutput(expected, "exact").trim());
+      return deepEqualWithTol(ja, je, tol);
+    } catch {
+      return normalizeSampleOutput(actual, "token") === normalizeSampleOutput(expected, "token");
+    }
+  }
+  if (mode === "unordered_tokens") {
+    const a = normalizeSampleOutput(actual, "token").split(" ").filter(Boolean).sort();
+    const e = normalizeSampleOutput(expected, "token").split(" ").filter(Boolean).sort();
+    return a.length === e.length && a.every((v, i) => v === e[i]);
+  }
+  if (mode === "unordered_lines") {
+    const a = normalizeSampleOutput(actual, "exact").split("\n").map((l) => l.trim()).filter(Boolean).sort();
+    const e = normalizeSampleOutput(expected, "exact").split("\n").map((l) => l.trim()).filter(Boolean).sort();
+    return a.length === e.length && a.every((v, i) => v === e[i]);
+  }
+  if (mode === "numeric_set") {
+    try {
+      const a = JSON.parse(normalizeSampleOutput(actual, "exact").trim());
+      const e = JSON.parse(normalizeSampleOutput(expected, "exact").trim());
+      if (!Array.isArray(a) || !Array.isArray(e) || a.length !== e.length) return false;
+      const rem = [...e];
+      return a.every((item) => {
+        const idx = rem.findIndex((cand) => deepEqualWithTol(item, cand, tol));
+        if (idx < 0) return false;
+        rem.splice(idx, 1);
+        return true;
+      });
+    } catch {
+      return false;
+    }
+  }
+  if (mode === "one_of") {
+    const opts = String(expected || "").split("||").map((s) => s.trim()).filter(Boolean);
+    if (Array.isArray(checkerConfig?.accepted_outputs)) {
+      opts.push(...checkerConfig.accepted_outputs.map((s) => String(s).trim()).filter(Boolean));
+    }
+    const actNorm = normalizeSampleOutput(actual, "token");
+    return opts.some((opt) => actNorm === normalizeSampleOutput(opt, "token"));
+  }
+  if (mode === "regex") {
+    const pat = String(checkerConfig?.pattern || normalizeSampleOutput(expected, "exact"));
+    try {
+      return new RegExp(`^(?:${pat})$`).test(normalizeSampleOutput(actual, "exact"));
+    } catch {
+      return false;
+    }
+  }
+  return normalizeSampleOutput(actual, "exact") === normalizeSampleOutput(expected, "exact");
 }
 
 export function inspectStdinWarnings(value) {
@@ -414,13 +531,13 @@ export function programDefinesFunction(language, source, functionSpec) {
   const code = String(source || "");
   if (!code.trim()) return false;
   if (language === "python") {
-    return /^\s*def\s+[A-Za-z_]\w*\s*\(/m.test(code);
+    return /^\s*def\s+[A-Za-z_]\w*\s*\(/m.test(code) || /^\s*[A-Za-z_]\w*\s*=\s*lambda\b/m.test(code);
   }
   if (language === "c" || language === "cpp") {
-    return /^\s*(?:(?:static|inline|public|private|protected)\s+)*(?:long\s+long|long|int)\s+[A-Za-z_]\w*\s*\([^;{}]*\)\s*\{/m.test(code);
+    return /(?:^|[\n;{}:])\s*(?:(?:static|inline|public|private|protected|virtual|constexpr)\s+)*(?:std::vector\s*<\s*int\s*>|vector\s*<\s*int\s*>|std::string|string|const\s+char\s*\*|char\s*\*|long\s+long|long|double|float|bool|int)\s+[A-Za-z_]\w*\s*\([^;{}]*\)\s*(?:const\s*)?\{/.test(code);
   }
   if (language === "java") {
-    return /\b(?:public\s+)?class\s+Solution\b/.test(code) && /\b(?:int|long)\s+[A-Za-z_]\w*\s*\([^;{}]*\)\s*\{/.test(code);
+    return /\b(?:public\s+)?class\s+Solution\b/.test(code) && /\b(?:int\s*\[\s*\]|long|double|float|boolean|String|int)\s+[A-Za-z_]\w*\s*\([^;{}]*\)\s*\{/.test(code);
   }
   return false;
 }
@@ -429,9 +546,31 @@ export function formatFunctionSignature(language, functionSpec) {
   if (!functionSpec?.name || !Array.isArray(functionSpec?.params)) return "";
   const { name, params, return_type: retType = "int" } = functionSpec;
   const pyArgs = params.map((p) => p.name).join(", ");
-  const cType = (t) => (t === "long" ? "long long" : "int");
-  const jType = (t) => (t === "long" ? "long" : "int");
+  const cType = (t) => {
+    if (t === "long") return "long long";
+    if (t === "float" || t === "double") return "double";
+    if (t === "bool") return "bool";
+    if (t === "string") return "const char*";
+    return "int";
+  };
+  const cppType = (t) => {
+    if (t === "long") return "long long";
+    if (t === "float" || t === "double") return "double";
+    if (t === "bool") return "bool";
+    if (t === "string") return "std::string";
+    if (t === "int_list") return "std::vector<int>";
+    return "int";
+  };
+  const jType = (t) => {
+    if (t === "long") return "long";
+    if (t === "float" || t === "double") return "double";
+    if (t === "bool") return "boolean";
+    if (t === "string") return "String";
+    if (t === "int_list") return "int[]";
+    return "int";
+  };
   const cArgs = params.map((p) => `${cType(p.type)} ${p.name}`).join(", ");
+  const cppArgs = params.map((p) => `${cppType(p.type)} ${p.name}`).join(", ");
   const jArgs = params.map((p) => `${jType(p.type)} ${p.name}`).join(", ");
 
   if (language === "python") {
@@ -441,7 +580,7 @@ export function formatFunctionSignature(language, functionSpec) {
     return `${cType(retType)} ${name}(${cArgs})`;
   }
   if (language === "cpp") {
-    return `class Solution { public: ${cType(retType)} ${name}(${cArgs}); };`;
+    return `class Solution { public: ${cppType(retType)} ${name}(${cppArgs}); };`;
   }
   if (language === "java") {
     return `class Solution { public ${jType(retType)} ${name}(${jArgs}) }`;

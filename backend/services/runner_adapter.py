@@ -49,6 +49,10 @@ class RunnerPermanentError(RunnerUnavailableError):
     """Raised for non-transient runner errors (auth/config/4xx) that should not be retried."""
 
 
+class RunnerBatchUnsupportedError(RunnerPermanentError):
+    """Raised when the configured runner endpoint does not support /api/run-tests/ (HTTP 404/405)."""
+
+
 class RunnerLanguageError(RuntimeError):
     """Raised when a requested language is not verified/installed on the runner."""
 
@@ -99,6 +103,24 @@ def _normalize_onlinecompiler_url(url: str) -> str:
     elif not path.endswith("/"):
         path = path + "/"
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+
+
+def _derive_onlinecompiler_run_tests_url(api_url: str, explicit_url: str = "") -> str:
+    if (explicit_url or "").strip():
+        parts = urlsplit(explicit_url.strip())
+        path = parts.path or "/api/run-tests/"
+        if not path.endswith("/"):
+            path = path + "/"
+        return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+    parts = urlsplit(_normalize_onlinecompiler_url(api_url))
+    path = parts.path or ""
+    if path.endswith("/api/run-code-sync/"):
+        new_path = path[: -len("/api/run-code-sync/")] + "/api/run-tests/"
+    elif path.endswith("/api/run-code/"):
+        new_path = path[: -len("/api/run-code/")] + "/api/run-tests/"
+    else:
+        new_path = "/api/run-tests/"
+    return urlunsplit((parts.scheme, parts.netloc, new_path, "", ""))
 
 
 LANGUAGE_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -418,7 +440,7 @@ class RunnerAdapter:
 
 
 class OnlineCompilerAdapter:
-    """Adapter for OnlineCompiler.io synchronous API (POST /api/run-code-sync/).
+    """Adapter for OnlineCompiler.io API (POST /api/run-code-sync/ and POST /api/run-tests/).
 
     Sends raw API key in Authorization header (no 'Bearer' prefix) and enforces
     a 512 MB floor for OpenJDK 25 and a 128 MB floor for Python/C/C++ so runtime
@@ -429,6 +451,7 @@ class OnlineCompilerAdapter:
         self,
         api_key: str,
         api_url: str = "https://api.onlinecompiler.io/api/run-code-sync/",
+        run_tests_url: str = "",
         compiler_map: dict[str, str] | None = None,
         timeout_seconds: float = 15.0,
         session: requests.Session | None = None,
@@ -438,6 +461,7 @@ class OnlineCompilerAdapter:
             raw_key = raw_key[7:].strip()
         self.api_key = raw_key
         self.api_url = _normalize_onlinecompiler_url(api_url)
+        self.run_tests_url = _derive_onlinecompiler_run_tests_url(self.api_url, run_tests_url)
         self.compiler_map = dict(
             compiler_map
             or {
@@ -474,6 +498,18 @@ class OnlineCompilerAdapter:
             raise RunnerUnavailableError(
                 "OnlineCompiler.io runner is not configured (ONLINECOMPILER_API_KEY missing)."
             )
+
+    def _resolve_limits(self, language: str, time_limit_ms: int, memory_limit_mb: int) -> tuple[float, int]:
+        time_limit_s = round(min(30.0, max(0.5, float(time_limit_ms) / 1000.0)), 2)
+        mem_mb = int(memory_limit_mb or 128)
+        # OpenJDK 25 uses ~230 MB peak RSS; Python 3.14 needs >16 MB even to format tracebacks/SyntaxError.
+        # Raising Python/C/C++ to a 128 MB floor prevents false exit-137 OOM kills; Free/Starter cap is 512 MB.
+        if language == "java":
+            mem_mb = max(mem_mb, 512)
+        elif language in {"python", "c", "cpp"}:
+            mem_mb = max(mem_mb, 128)
+        mem_mb = min(512, max(16, mem_mb))
+        return time_limit_s, mem_mb
 
     def discover_languages(self, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
         self._ensure_configured()
@@ -513,6 +549,7 @@ class OnlineCompilerAdapter:
         signal_str = str(signal_val).strip().upper() if signal_val is not None else ""
         stdout = sanitize_diagnostic("" if raw.get("output") is None else str(raw.get("output")))
         raw_err = sanitize_diagnostic("" if raw.get("error") is None else str(raw.get("error")))
+        truncated = bool(raw.get("truncated", False))
 
         runtime_s: float | None = None
         runtime_ms: float | None = None
@@ -600,54 +637,35 @@ class OnlineCompilerAdapter:
             "message": message,
             "runtime_ms": runtime_ms,
             "memory_kb": memory_kb,
+            "truncated": truncated,
         }
 
-    def execute(
+    def _post_json_with_retries(
         self,
+        url: str,
+        payload: dict[str, Any],
         language: str,
-        source_code: str,
-        stdin: str = "",
-        time_limit_ms: int = 1000,
-        memory_limit_mb: int = 128,
+        compiler: str,
+        req_timeout: float,
+        extra_headers: dict[str, str] | None = None,
+        batch_endpoint: bool = False,
     ) -> dict[str, Any]:
-        self._ensure_configured()
-        compiler = self.compiler_map.get(language)
-        if not compiler:
-            raise RunnerLanguageError(
-                f"Language '{language}' is not configured on OnlineCompiler.io runner."
-            )
-
-        time_limit_s = round(min(30.0, max(0.5, float(time_limit_ms) / 1000.0)), 2)
-        mem_mb = int(memory_limit_mb or 128)
-        # OpenJDK 25 uses ~230 MB peak RSS; Python 3.14 needs >16 MB even to format tracebacks/SyntaxError.
-        # Raising Python/C/C++ to a 128 MB floor prevents false exit-137 OOM kills; Free/Starter cap is 512 MB.
-        if language == "java":
-            mem_mb = max(mem_mb, 512)
-        elif language in {"python", "c", "cpp"}:
-            mem_mb = max(mem_mb, 128)
-        mem_mb = min(512, max(16, mem_mb))
-
-        payload = {
-            "compiler": compiler,
-            "code": "" if source_code is None else str(source_code),
-            "input": "" if stdin is None else str(stdin),
-            "time_limit": time_limit_s,
-            "memory_limit": mem_mb,
-        }
         headers = {
             "Authorization": self.api_key,
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+        if extra_headers:
+            headers.update(extra_headers)
 
         last_exc: Exception | None = None
         for attempt in range(3):
             try:
                 resp = self._session.post(
-                    self.api_url,
+                    url,
                     headers=headers,
                     json=payload,
-                    timeout=max(self.timeout_seconds, time_limit_s + 15.0),
+                    timeout=req_timeout,
                 )
             except Exception as exc:
                 last_exc = exc
@@ -681,26 +699,48 @@ class OnlineCompilerAdapter:
                 )
                 time.sleep(retry_after)
                 continue
-            if resp.status_code >= 500 and attempt < 2:
-                logger.warning(
-                    "OnlineCompiler.io server error HTTP %s (attempt %d/3, compiler=%s)",
-                    resp.status_code,
-                    attempt + 1,
-                    compiler,
+            if resp.status_code == 429:
+                raise RunnerUnavailableError(
+                    "OnlineCompiler.io rate limit reached (HTTP 429). Please retry shortly."
                 )
-                time.sleep(0.5 * (attempt + 1))
-                continue
+            if resp.status_code in {502, 503, 504} or resp.status_code >= 500:
+                if attempt < 2:
+                    retry_wait = 0.5 * (attempt + 1)
+                    hdrs = getattr(resp, "headers", None) or {}
+                    ra_raw = hdrs.get("Retry-After") if hasattr(hdrs, "get") else None
+                    if ra_raw:
+                        try:
+                            retry_wait = min(5.0, max(0.5, float(ra_raw)))
+                        except (TypeError, ValueError):
+                            pass
+                    logger.warning(
+                        "OnlineCompiler.io server error HTTP %s (attempt %d/3, compiler=%s)",
+                        resp.status_code,
+                        attempt + 1,
+                        compiler,
+                    )
+                    time.sleep(retry_wait)
+                    continue
+                raise RunnerUnavailableError(
+                    f"OnlineCompiler.io temporarily unavailable (HTTP {resp.status_code})."
+                )
             if resp.status_code in _NON_RETRYABLE_HTTP:
                 hint = _extract_http_error_hint(resp, self.api_key)
                 logger.warning(
-                    "OnlineCompiler.io rejected request HTTP %s (compiler=%s): %s",
+                    "OnlineCompiler.io rejected request HTTP %s (compiler=%s, batch=%s): %s",
                     resp.status_code,
                     compiler,
+                    batch_endpoint,
                     hint,
                 )
-                if resp.status_code in {401, 403}:
+                hint_low = hint.lower()
+                if "api key" in hint_low or "unauthorized" in hint_low or resp.status_code in {401, 403}:
                     raise RunnerPermanentError(
                         f"OnlineCompiler.io authentication failed (HTTP {resp.status_code}). Check ONLINECOMPILER_API_KEY."
+                    )
+                if batch_endpoint and resp.status_code in {404, 405}:
+                    raise RunnerBatchUnsupportedError(
+                        f"OnlineCompiler.io /api/run-tests/ unavailable (HTTP {resp.status_code})."
                     )
                 if resp.status_code == 402:
                     raise RunnerPermanentError(
@@ -724,11 +764,194 @@ class OnlineCompilerAdapter:
                 raise RunnerUnavailableError("OnlineCompiler.io returned invalid JSON.") from exc
             if not isinstance(raw, dict):
                 raise RunnerUnavailableError("OnlineCompiler.io returned unexpected payload.")
-            return self.normalize_result(raw, language=language)
+            return raw
 
         raise RunnerUnavailableError(
             f"OnlineCompiler.io execution failed ({last_exc.__class__.__name__ if last_exc else 'retry_exhausted'})."
         )
+
+    def execute(
+        self,
+        language: str,
+        source_code: str,
+        stdin: str = "",
+        time_limit_ms: int = 1000,
+        memory_limit_mb: int = 128,
+    ) -> dict[str, Any]:
+        self._ensure_configured()
+        compiler = self.compiler_map.get(language)
+        if not compiler:
+            raise RunnerLanguageError(
+                f"Language '{language}' is not configured on OnlineCompiler.io runner."
+            )
+
+        time_limit_s, mem_mb = self._resolve_limits(language, time_limit_ms, memory_limit_mb)
+        payload = {
+            "compiler": compiler,
+            "code": "" if source_code is None else str(source_code),
+            "input": "" if stdin is None else str(stdin),
+            "time_limit": time_limit_s,
+            "memory_limit": mem_mb,
+        }
+        raw = self._post_json_with_retries(
+            url=self.api_url,
+            payload=payload,
+            language=language,
+            compiler=compiler,
+            req_timeout=max(self.timeout_seconds, time_limit_s + 15.0),
+        )
+        return self.normalize_result(raw, language=language)
+
+    def execute_tests(
+        self,
+        language: str,
+        source_code: str,
+        tests: list[dict[str, Any]],
+        time_limit_ms: int = 1000,
+        memory_limit_mb: int = 128,
+        checker: str = "trim",
+        tolerance: float | None = None,
+        idempotency_key: str | None = None,
+        stop_on_failure: bool = False,
+    ) -> dict[str, Any]:
+        """Judge one program against multiple test cases via POST /api/run-tests/."""
+        self._ensure_configured()
+        compiler = self.compiler_map.get(language)
+        if not compiler:
+            raise RunnerLanguageError(
+                f"Language '{language}' is not configured on OnlineCompiler.io runner."
+            )
+        if not tests:
+            raise ValueError("tests must contain at least one test case.")
+
+        time_limit_s, mem_mb = self._resolve_limits(language, time_limit_ms, memory_limit_mb)
+        payload: dict[str, Any] = {
+            "compiler": compiler,
+            "code": "" if source_code is None else str(source_code),
+            "tests": [
+                {
+                    "input": "" if t.get("input") is None else str(t.get("input")),
+                    "expected_output": "" if t.get("expected_output") is None else str(t.get("expected_output")),
+                    "hidden": bool(t.get("hidden", False)),
+                }
+                for t in tests
+            ],
+            "time_limit": time_limit_s,
+            "memory_limit": mem_mb,
+            "checker": checker,
+            "scoring": "percent",
+            "stop_on_failure": bool(stop_on_failure),
+        }
+        if tolerance is not None and checker in {"float", "rows", "table", "table_ordered"}:
+            payload["tolerance"] = float(tolerance)
+
+        extra_headers: dict[str, str] = {}
+        if idempotency_key:
+            cleaned_key = re.sub(r"[^\x21-\x7e]", "", str(idempotency_key))[:100]
+            if cleaned_key:
+                extra_headers["Idempotency-Key"] = cleaned_key
+
+        # /api/run-tests/ has a 60-second server budget; wait slightly beyond that.
+        raw = self._post_json_with_retries(
+            url=self.run_tests_url,
+            payload=payload,
+            language=language,
+            compiler=compiler,
+            req_timeout=max(self.timeout_seconds, 65.0),
+            extra_headers=extra_headers,
+            batch_endpoint=True,
+        )
+        raw_tests = raw.get("tests")
+        if not isinstance(raw_tests, list) or len(raw_tests) != len(tests):
+            raise RunnerUnavailableError("OnlineCompiler.io /api/run-tests/ returned unexpected tests payload.")
+
+        top_compile_err = sanitize_diagnostic("" if raw.get("compile_error") is None else str(raw.get("compile_error")))
+        normalized_tests: list[dict[str, Any]] = []
+        for entry in raw_tests:
+            if not isinstance(entry, dict):
+                raise RunnerUnavailableError("OnlineCompiler.io /api/run-tests/ returned invalid test entry.")
+            tv = str(entry.get("verdict") or "").strip().lower()
+            raw_out = sanitize_diagnostic("" if entry.get("output") is None else str(entry.get("output")))
+            raw_err = sanitize_diagnostic("" if entry.get("error") is None else str(entry.get("error")))
+            truncated = bool(entry.get("truncated", False))
+
+            runtime_s: float | None = None
+            runtime_ms: float | None = None
+            if entry.get("time") not in (None, ""):
+                try:
+                    runtime_s = float(entry["time"])
+                    runtime_ms = round(runtime_s * 1000.0, 2)
+                except (TypeError, ValueError):
+                    runtime_s = None
+                    runtime_ms = None
+
+            memory_kb: int | None = None
+            if entry.get("memory") not in (None, ""):
+                try:
+                    memory_kb = int(float(entry["memory"]))
+                except (TypeError, ValueError):
+                    memory_kb = None
+
+            compile_out = ""
+            message = ""
+            if tv == "accepted":
+                outcome = "ok"
+                api_verdict = "accepted"
+            elif tv == "wrong_answer":
+                outcome = "ok"
+                api_verdict = "wrong_answer"
+            elif tv == "compilation_error":
+                outcome = "compile_error"
+                api_verdict = "compile_error"
+                compile_out = top_compile_err or raw_err or "Compilation failed."
+            elif tv == "time_limit_exceeded":
+                outcome = "timeout"
+                api_verdict = "timeout"
+                message = "Time limit exceeded."
+            elif tv == "memory_limit_exceeded":
+                outcome = "memory_limit"
+                api_verdict = "memory_limit"
+                message = "Memory limit exceeded."
+            elif tv == "output_limit_exceeded":
+                outcome = "runtime_error"
+                api_verdict = "runtime_error"
+                message = "Output limit exceeded."
+            elif tv == "runtime_error":
+                if self._is_compile_error(language, raw_err, runtime_s):
+                    outcome = "compile_error"
+                    api_verdict = "compile_error"
+                    compile_out = raw_err or "Compilation failed."
+                else:
+                    outcome = "runtime_error"
+                    api_verdict = "runtime_error"
+            elif tv == "skipped":
+                outcome = "skipped"
+                api_verdict = "skipped"
+            else:
+                outcome = "infra_error"
+                api_verdict = "infra_error"
+                message = "Execution service returned an internal error."
+
+            normalized_tests.append(
+                {
+                    "api_verdict": api_verdict,
+                    "outcome": outcome,
+                    "stdout": raw_out,
+                    "stderr": raw_err,
+                    "compile_output": compile_out,
+                    "message": message,
+                    "runtime_ms": runtime_ms,
+                    "memory_kb": memory_kb,
+                    "truncated": truncated,
+                }
+            )
+
+        return {
+            "raw_verdict": str(raw.get("verdict") or "").strip().lower(),
+            "compile_error": top_compile_err,
+            "submission_id": raw.get("submission"),
+            "tests": normalized_tests,
+        }
 
 
 def resolve_runner_provider(config: dict[str, Any]) -> str:
@@ -760,6 +983,7 @@ def build_runner_from_config(config: dict[str, Any]) -> RunnerAdapter | OnlineCo
         return OnlineCompilerAdapter(
             api_key=api_key,
             api_url=api_url,
+            run_tests_url=str(config.get("ONLINECOMPILER_RUN_TESTS_URL") or "").strip(),
             compiler_map={
                 "python": str(config.get("ONLINECOMPILER_PYTHON") or "python-3.14").strip(),
                 "c": str(config.get("ONLINECOMPILER_C") or "gcc-15").strip(),

@@ -52,6 +52,9 @@ _PROBLEM_EXEC_PROJECTION = {
     "memory_limit_mb": 1,
     "latest_version": 1,
     "sample_cases": 1,
+    "execution_mode": 1,
+    "checker_mode": 1,
+    "checker_config": 1,
     "function_spec": 1,
 }
 
@@ -59,7 +62,9 @@ _VERSION_EXEC_PROJECTION = {
     "version_number": 1,
     "time_limit_ms": 1,
     "memory_limit_mb": 1,
+    "execution_mode": 1,
     "checker_mode": 1,
+    "checker_config": 1,
     "hidden_case_count": 1,
     "function_spec": 1,
 }
@@ -313,7 +318,10 @@ def create_practice_run(user: dict[str, Any], payload: dict[str, Any]) -> tuple[
         try:
             try:
                 exec_source = wrap_source_for_execution(
-                    language, source, prob.get("function_spec") if prob else None
+                    language,
+                    source,
+                    prob.get("function_spec") if prob else None,
+                    execution_mode=prob.get("execution_mode", "auto") if prob else "auto",
                 )
                 res = runner.execute(
                     language=language,
@@ -499,7 +507,10 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
                 ).sort("case_index", 1)
             )
             exec_source = wrap_source_for_execution(
-                language, source, version_doc.get("function_spec")
+                language,
+                source,
+                version_doc.get("function_spec"),
+                execution_mode=version_doc.get("execution_mode", "auto"),
             )
             graded = grade_against_cases(
                 runner=runner,
@@ -509,7 +520,9 @@ def create_submission(user: dict[str, Any], payload: dict[str, Any]) -> tuple[di
                 time_limit_ms=time_limit_ms,
                 memory_limit_mb=memory_limit_mb,
                 checker_mode=checker_mode,
+                checker_config=version_doc.get("checker_config"),
                 max_concurrency=concurrency,
+                idempotency_key=f"synqora-sub-{sub_doc['_id']}",
             )
             if not (graded["infra_error"] and not graded.get("permanent_error")):
                 final_status = "infra_error" if graded["infra_error"] else "graded"
@@ -681,11 +694,19 @@ def process_grading_job(
             db.runs.update_one({"_id": ref_oid}, {"$set": {"status": "running"}})
             try:
                 prob_spec = None
+                prob_mode = "auto"
                 if run_doc.get("problem_id"):
-                    p_meta = db.problems.find_one({"_id": run_doc["problem_id"]}, {"function_spec": 1})
+                    p_meta = db.problems.find_one(
+                        {"_id": run_doc["problem_id"]},
+                        {"function_spec": 1, "execution_mode": 1},
+                    )
                     prob_spec = p_meta.get("function_spec") if p_meta else None
+                    prob_mode = p_meta.get("execution_mode", "auto") if p_meta else "auto"
                 exec_source = wrap_source_for_execution(
-                    run_doc["language"], run_doc["source"], prob_spec
+                    run_doc["language"],
+                    run_doc["source"],
+                    prob_spec,
+                    execution_mode=prob_mode,
                 )
                 res = runner.execute(
                     language=run_doc["language"],
@@ -817,7 +838,10 @@ def process_grading_job(
                 concurrency = 1
             try:
                 exec_source = wrap_source_for_execution(
-                    sub_doc["language"], sub_doc["source"], version_doc.get("function_spec")
+                    sub_doc["language"],
+                    sub_doc["source"],
+                    version_doc.get("function_spec"),
+                    execution_mode=version_doc.get("execution_mode", "auto"),
                 )
                 graded = grade_against_cases(
                     runner=runner,
@@ -827,8 +851,10 @@ def process_grading_job(
                     time_limit_ms=int(version_doc.get("time_limit_ms", 1000)),
                     memory_limit_mb=int(version_doc.get("memory_limit_mb", 128)),
                     checker_mode=version_doc.get("checker_mode", "exact"),
+                    checker_config=version_doc.get("checker_config"),
                     on_progress=_maybe_renew,
                     max_concurrency=concurrency,
+                    idempotency_key=f"synqora-sub-{ref_oid}",
                 )
             except Exception as exc:
                 logger.warning("Unexpected error grading submission %s (%s)", ref_oid, exc.__class__.__name__)

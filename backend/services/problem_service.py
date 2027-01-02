@@ -16,11 +16,13 @@ from backend.extensions import get_db
 from backend.security import is_approved_faculty_or_admin, iso_utc, parse_object_id, utcnow
 from backend.services.audit_service import log_audit
 
+from backend.services.grading_service import CHECKER_MODES, validate_checker_config
+from backend.services.harness_service import EXECUTION_MODES, validate_execution_mode, validate_function_spec
+
 SUPPORTED_LANGUAGES = ("c", "cpp", "java", "python")
 DIFFICULTIES = ("easy", "medium", "hard")
 VISIBILITIES = ("public", "private")
 STATUSES = ("draft", "published", "archived")
-CHECKER_MODES = ("exact", "token")
 
 
 def _slugify(text: str) -> str:
@@ -110,7 +112,15 @@ def _validate_problem_payload(payload: dict[str, Any], require_hidden: bool = Fa
 
     checker_mode = str(payload.get("checker_mode") or "exact").strip().lower()
     if checker_mode not in CHECKER_MODES:
-        return None, [], "Checker mode must be exact or token."
+        return None, [], f"Checker mode must be one of: {', '.join(CHECKER_MODES)}."
+
+    checker_config, chk_err = validate_checker_config(checker_mode, payload.get("checker_config"))
+    if chk_err:
+        return None, [], chk_err
+
+    execution_mode, mode_err = validate_execution_mode(payload.get("execution_mode"), default="auto")
+    if mode_err or execution_mode is None:
+        return None, [], mode_err or "Invalid execution mode."
 
     sample_cases, err = _validate_cases(payload.get("sample_cases", []), "Sample case", allow_empty=False)
     if err:
@@ -126,10 +136,11 @@ def _validate_problem_payload(payload: dict[str, Any], require_hidden: bool = Fa
     if visibility not in VISIBILITIES:
         visibility = "private"
 
-    from backend.services.harness_service import validate_function_spec
     func_spec, spec_err = validate_function_spec(payload.get("function_spec"))
     if spec_err:
         return None, [], spec_err
+    if execution_mode == "function" and func_spec is None:
+        return None, [], "function_spec is required when execution_mode is 'function'."
 
     data = {
         "title": title,
@@ -143,12 +154,16 @@ def _validate_problem_payload(payload: dict[str, Any], require_hidden: bool = Fa
         "allowed_languages": allowed_clean,
         "time_limit_ms": time_limit_ms,
         "memory_limit_mb": memory_limit_mb,
+        "execution_mode": execution_mode,
         "checker_mode": checker_mode,
+        "checker_config": checker_config,
         "sample_cases": sample_cases,
         "visibility": visibility,
     }
     if func_spec is not None:
         data["function_spec"] = func_spec
+    else:
+        data["function_spec"] = None
     return data, hidden_cases, None
 
 
@@ -167,7 +182,9 @@ def serialize_public_problem(doc: dict[str, Any], include_owner_meta: bool = Fal
         "allowed_languages": doc.get("allowed_languages", list(SUPPORTED_LANGUAGES)),
         "time_limit_ms": doc.get("time_limit_ms", 1000),
         "memory_limit_mb": doc.get("memory_limit_mb", 128),
+        "execution_mode": doc.get("execution_mode", "auto"),
         "checker_mode": doc.get("checker_mode", "exact"),
+        "checker_config": doc.get("checker_config") or {},
         "sample_cases": [
             {
                 "input": c.get("input", ""),
@@ -206,7 +223,9 @@ def _write_immutable_version(db, problem_doc: dict[str, Any], hidden_cases: list
         "allowed_languages": problem_doc["allowed_languages"],
         "time_limit_ms": problem_doc["time_limit_ms"],
         "memory_limit_mb": problem_doc["memory_limit_mb"],
+        "execution_mode": problem_doc.get("execution_mode", "auto"),
         "checker_mode": problem_doc.get("checker_mode", "exact"),
+        "checker_config": problem_doc.get("checker_config") or {},
         "sample_cases": problem_doc["sample_cases"],
         "function_spec": problem_doc.get("function_spec"),
         "hidden_case_count": len(hidden_cases),
@@ -328,7 +347,9 @@ def update_problem(actor: dict[str, Any], problem_id: str, payload: dict[str, An
         "allowed_languages": payload.get("allowed_languages", existing["allowed_languages"]),
         "time_limit_ms": payload.get("time_limit_ms", existing["time_limit_ms"]),
         "memory_limit_mb": payload.get("memory_limit_mb", existing["memory_limit_mb"]),
+        "execution_mode": payload.get("execution_mode", existing.get("execution_mode", "auto")),
         "checker_mode": payload.get("checker_mode", existing.get("checker_mode", "exact")),
+        "checker_config": payload.get("checker_config", existing.get("checker_config") or {}),
         "sample_cases": payload.get("sample_cases", existing["sample_cases"]),
         "function_spec": payload.get("function_spec", existing.get("function_spec")),
         "visibility": payload.get("visibility", existing["visibility"]),
@@ -491,6 +512,7 @@ PROBLEM_LIST_PROJECTION = {
     "allowed_languages": 1,
     "time_limit_ms": 1,
     "memory_limit_mb": 1,
+    "execution_mode": 1,
     "checker_mode": 1,
     "visibility": 1,
     "status": 1,
@@ -513,6 +535,7 @@ def serialize_problem_summary(doc: dict[str, Any], include_owner_meta: bool = Fa
         "allowed_languages": doc.get("allowed_languages", list(SUPPORTED_LANGUAGES)),
         "time_limit_ms": doc.get("time_limit_ms", 1000),
         "memory_limit_mb": doc.get("memory_limit_mb", 128),
+        "execution_mode": doc.get("execution_mode", "auto"),
         "checker_mode": doc.get("checker_mode", "exact"),
         "visibility": doc.get("visibility", "private"),
         "status": doc.get("status", "draft"),
