@@ -421,7 +421,8 @@ class OnlineCompilerAdapter:
     """Adapter for OnlineCompiler.io synchronous API (POST /api/run-code-sync/).
 
     Sends raw API key in Authorization header (no 'Bearer' prefix) and enforces
-    a 512 MB floor for OpenJDK 25 so JVM programs do not fail with exit code 137.
+    a 512 MB floor for OpenJDK 25 and a 128 MB floor for Python/C/C++ so runtime
+    errors and tracebacks do not fail with false exit code 137 memory kills.
     """
 
     def __init__(
@@ -601,11 +602,6 @@ class OnlineCompilerAdapter:
             "memory_kb": memory_kb,
         }
 
-    def close(self) -> None:
-        # Shared thread-local keep-alive sessions stay warm across requests.
-        if self._custom_session is not None and self._owns_session:
-            return
-
     def execute(
         self,
         language: str,
@@ -623,9 +619,12 @@ class OnlineCompilerAdapter:
 
         time_limit_s = round(min(30.0, max(0.5, float(time_limit_ms) / 1000.0)), 2)
         mem_mb = int(memory_limit_mb or 128)
-        # OpenJDK 25 uses ~230 MB peak RSS; Free/Starter cap is 512 MB.
+        # OpenJDK 25 uses ~230 MB peak RSS; Python 3.14 needs >16 MB even to format tracebacks/SyntaxError.
+        # Raising Python/C/C++ to a 128 MB floor prevents false exit-137 OOM kills; Free/Starter cap is 512 MB.
         if language == "java":
             mem_mb = max(mem_mb, 512)
+        elif language in {"python", "c", "cpp"}:
+            mem_mb = max(mem_mb, 128)
         mem_mb = min(512, max(16, mem_mb))
 
         payload = {

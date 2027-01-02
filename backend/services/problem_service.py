@@ -835,3 +835,212 @@ def seed_sum_of_two_integers(actor_id: ObjectId | None = None) -> dict[str, Any]
     _write_immutable_version(db, doc, hidden_cases, actor_id)
     _invalidate_public_topics_cache()
     return {"seeded": True, "problem_id": str(doc["_id"]), "title": doc["title"]}
+
+
+BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
+    {
+        "title": "Add Two Numbers",
+        "topic": "Basic Programming",
+        "difficulty": "easy",
+        "statement": (
+            "Read two integers and print their sum.\n\n"
+            "Use standard input and standard output with no prompt messages.\n"
+            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+        ),
+        "input_format": "A single line containing two space-separated integers a and b.",
+        "output_format": "Print a single integer representing a + b.",
+        "constraints": "-1000000 <= a, b <= 1000000",
+        "allowed_languages": ["c", "cpp", "java", "python"],
+        "time_limit_ms": 1000,
+        "memory_limit_mb": 128,
+        "checker_mode": "token",
+        "visibility": "public",
+        "sample_cases": [
+            {"input": "10 20\n", "output": "30", "explanation": "10 + 20 = 30."}
+        ],
+        "hidden_cases": [
+            {"input": "0 0\n", "output": "0"},
+            {"input": "-5 10\n", "output": "5"},
+            {"input": "-12 -8\n", "output": "-20"},
+            {"input": "1000 2500\n", "output": "3500"},
+            {"input": "1000000 -1000000\n", "output": "0"},
+        ],
+    },
+    {
+        "title": "Subtract Two Numbers",
+        "topic": "Basic Programming",
+        "difficulty": "easy",
+        "statement": (
+            "Read two integers and print the first number minus the second number.\n\n"
+            "Use standard input and standard output with no prompt messages.\n"
+            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+        ),
+        "input_format": "A single line containing two space-separated integers a and b.",
+        "output_format": "Print a single integer representing a - b.",
+        "constraints": "-1000000 <= a, b <= 1000000",
+        "allowed_languages": ["c", "cpp", "java", "python"],
+        "time_limit_ms": 1000,
+        "memory_limit_mb": 128,
+        "checker_mode": "token",
+        "visibility": "public",
+        "sample_cases": [
+            {"input": "20 10\n", "output": "10", "explanation": "20 - 10 = 10."}
+        ],
+        "hidden_cases": [
+            {"input": "10 20\n", "output": "-10"},
+            {"input": "0 0\n", "output": "0"},
+            {"input": "-5 -15\n", "output": "10"},
+            {"input": "500 125\n", "output": "375"},
+            {"input": "-100 50\n", "output": "-150"},
+        ],
+    },
+    {
+        "title": "Multiply Two Numbers",
+        "topic": "Basic Programming",
+        "difficulty": "easy",
+        "statement": (
+            "Read two integers and print their product.\n\n"
+            "Use standard input and standard output with no prompt messages.\n"
+            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+        ),
+        "input_format": "A single line containing two space-separated integers a and b.",
+        "output_format": "Print a single integer representing a * b.",
+        "constraints": "-10000 <= a, b <= 10000",
+        "allowed_languages": ["c", "cpp", "java", "python"],
+        "time_limit_ms": 1000,
+        "memory_limit_mb": 128,
+        "checker_mode": "token",
+        "visibility": "public",
+        "sample_cases": [
+            {"input": "5 4\n", "output": "20", "explanation": "5 * 4 = 20."}
+        ],
+        "hidden_cases": [
+            {"input": "0 99\n", "output": "0"},
+            {"input": "-6 7\n", "output": "-42"},
+            {"input": "-8 -9\n", "output": "72"},
+            {"input": "100 250\n", "output": "25000"},
+            {"input": "1 1\n", "output": "1"},
+        ],
+    },
+    {
+        "title": "Find the Square of a Number",
+        "topic": "Basic Programming",
+        "difficulty": "easy",
+        "statement": (
+            "Read an integer and print its square.\n\n"
+            "Use standard input and standard output with no prompt messages.\n"
+            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+        ),
+        "input_format": "A single line containing one integer n.",
+        "output_format": "Print a single integer representing n * n.",
+        "constraints": "-10000 <= n <= 10000",
+        "allowed_languages": ["c", "cpp", "java", "python"],
+        "time_limit_ms": 1000,
+        "memory_limit_mb": 128,
+        "checker_mode": "token",
+        "visibility": "public",
+        "sample_cases": [
+            {"input": "6\n", "output": "36", "explanation": "6 * 6 = 36."}
+        ],
+        "hidden_cases": [
+            {"input": "0\n", "output": "0"},
+            {"input": "-7\n", "output": "49"},
+            {"input": "1\n", "output": "1"},
+            {"input": "12\n", "output": "144"},
+            {"input": "-100\n", "output": "10000"},
+        ],
+    },
+    {
+        "title": "Find the Cube of a Number",
+        "topic": "Basic Programming",
+        "difficulty": "easy",
+        "statement": (
+            "Read an integer and print its cube.\n\n"
+            "Use standard input and standard output with no prompt messages.\n"
+            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+        ),
+        "input_format": "A single line containing one integer n.",
+        "output_format": "Print a single integer representing n * n * n.",
+        "constraints": "-1000 <= n <= 1000",
+        "allowed_languages": ["c", "cpp", "java", "python"],
+        "time_limit_ms": 1000,
+        "memory_limit_mb": 128,
+        "checker_mode": "token",
+        "visibility": "public",
+        "sample_cases": [
+            {"input": "3\n", "output": "27", "explanation": "3 * 3 * 3 = 27."}
+        ],
+        "hidden_cases": [
+            {"input": "0\n", "output": "0"},
+            {"input": "-3\n", "output": "-27"},
+            {"input": "1\n", "output": "1"},
+            {"input": "5\n", "output": "125"},
+            {"input": "-10\n", "output": "-1000"},
+        ],
+    },
+)
+
+
+def seed_beginner_problems(actor: dict[str, Any] | None = None, admin_identifier: str | None = None) -> list[dict[str, Any]]:
+    """Idempotently create and publish the 5 Basic Programming beginner problems via standard workflow.
+
+    Deduplicates by slug and case-insensitive title. Never modifies or deletes existing problems.
+    """
+    db = get_db()
+    if actor is None:
+        query: dict[str, Any] = {"role": "admin", "status": "active"}
+        if admin_identifier:
+            ident = admin_identifier.strip().lower()
+            query["$or"] = [{"username_norm": ident}, {"email_norm": ident}]
+        actor = db.users.find_one(query, sort=[("created_at", 1)])
+        if actor is None:
+            raise RuntimeError(
+                "No active admin user found to own seeded problems. "
+                "Create an admin first (or pass --admin <username_or_email>)."
+            )
+    if actor.get("role") != "admin":
+        raise RuntimeError("seed_beginner_problems requires an admin actor so problems can be published publicly.")
+
+    results: list[dict[str, Any]] = []
+    for spec in BEGINNER_PROBLEMS:
+        slug = _slugify(spec["title"])
+        existing = db.problems.find_one(
+            {
+                "$or": [
+                    {"slug": slug},
+                    {"title": {"$regex": f"^{re.escape(spec['title'])}$", "$options": "i"}},
+                ]
+            }
+        )
+        if existing:
+            results.append(
+                {
+                    "created": False,
+                    "title": existing["title"],
+                    "problem_id": str(existing["_id"]),
+                    "status": existing.get("status", "draft"),
+                }
+            )
+            continue
+
+        payload = {**spec, "client_form_id": f"seed-beginner:{slug}"}
+        body, status = create_problem(actor, payload)
+        if status not in (200, 201):
+            raise RuntimeError(f"Failed to create '{spec['title']}': {body.get('error', status)}")
+        prob = body["problem"]
+        prob_id = prob["id"]
+        if prob.get("status") != "published":
+            pub_body, pub_status = publish_problem(actor, prob_id)
+            if pub_status != 200:
+                raise RuntimeError(f"Failed to publish '{spec['title']}': {pub_body.get('error', pub_status)}")
+            prob = pub_body["problem"]
+        results.append(
+            {
+                "created": not bool(body.get("duplicate")),
+                "title": prob["title"],
+                "problem_id": prob_id,
+                "status": prob.get("status", "published"),
+            }
+        )
+    return results
+

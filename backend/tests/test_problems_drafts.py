@@ -131,3 +131,153 @@ def test_blank_drafts_isolation_and_revision_conflicts(app):
         headers=ha,
     )
     assert bad_ctx.status_code == 400
+
+
+def test_seed_beginner_problems_idempotent_and_gradable(app):
+    import pytest
+    from backend.services.problem_service import BEGINNER_PROBLEMS, seed_beginner_problems
+
+    # Fails cleanly when no admin exists
+    with app.app_context():
+        with pytest.raises(RuntimeError):
+            seed_beginner_problems()
+
+    admin = make_user(app, "admin2@example.com", "admin", role="admin")
+    make_user(app, "stud2@example.com", "stud2", role="student")
+    admin_c, admin_h = login_client(app, "admin2@example.com")
+    stud_c, stud_h = login_client(app, "stud2@example.com")
+
+    # Pre-existing problem must remain completely untouched
+    existing_res = admin_c.post(
+        "/api/problems",
+        json={
+            "title": "Addition of Two Numbers",
+            "topic": "Basics",
+            "difficulty": "easy",
+            "visibility": "public",
+            "statement": "Existing production-like problem that must not be modified.",
+            "input_format": "Two integers",
+            "output_format": "Sum",
+            "allowed_languages": ["c", "cpp", "java", "python"],
+            "memory_limit_mb": 16,
+            "sample_cases": [{"input": "10 20\n", "output": "30"}],
+            "hidden_cases": [{"input": "1 2\n", "output": "3"}],
+        },
+        headers=admin_h,
+    )
+    assert existing_res.status_code == 201
+    existing_id = existing_res.get_json()["problem"]["id"]
+
+    # Non-admin actor rejected
+    with app.app_context():
+        with pytest.raises(RuntimeError):
+            seed_beginner_problems(actor={"role": "student"})
+
+    # First seed creates and publishes all 5 problems
+    with app.app_context():
+        first = seed_beginner_problems(actor=admin)
+    assert len(first) == 5
+    assert all(r["created"] is True and r["status"] == "published" for r in first)
+
+    expected_titles = [
+        "Add Two Numbers",
+        "Subtract Two Numbers",
+        "Multiply Two Numbers",
+        "Find the Square of a Number",
+        "Find the Cube of a Number",
+    ]
+    assert [r["title"] for r in first] == expected_titles
+
+    # Second seed is strictly idempotent (zero duplicates)
+    with app.app_context():
+        second = seed_beginner_problems(actor=admin)
+    assert all(r["created"] is False for r in second)
+    assert [r["problem_id"] for r in second] == [r["problem_id"] for r in first]
+
+    # Existing problem was untouched
+    db = app.extensions["mongo_db"]
+    assert db.problems.count_documents({}) == 6
+    untouched = db.problems.find_one({"_id": db.problems.find_one({"title": "Addition of Two Numbers"})["_id"]})
+    assert str(untouched["_id"]) == existing_id
+    assert untouched["latest_version"] == 1
+    assert untouched["memory_limit_mb"] == 16
+
+    # Students can list, open, run, and submit all 5 problems with hidden cases kept secret
+    pub_list = stud_c.get("/api/problems?scope=public&topic=Basic+Programming&difficulty=easy").get_json()
+    assert pub_list["total"] == 5
+
+    ops = {
+        "Add Two Numbers": lambda vals: vals[0] + vals[1],
+        "Subtract Two Numbers": lambda vals: vals[0] - vals[1],
+        "Multiply Two Numbers": lambda vals: vals[0] * vals[1],
+        "Find the Square of a Number": lambda vals: vals[0] * vals[0],
+        "Find the Cube of a Number": lambda vals: vals[0] ** 3,
+    }
+
+    class _ExactEvalRunner:
+        is_configured = True
+
+        def execute(self, language, source_code, stdin, time_limit_ms, memory_limit_mb):
+            vals = [int(x) for x in stdin.strip().split()]
+            ans = ops[source_code](vals)
+            return {
+                "outcome": "ok",
+                "stdout": f"{ans}\n",
+                "stderr": "",
+                "compile_output": "",
+                "message": "",
+                "runtime_ms": 10,
+                "memory_kb": 4096,
+            }
+
+    old_sync = app.config.get("SYNC_EXECUTION_ENABLED")
+    app.config["SYNC_EXECUTION_ENABLED"] = True
+    app.extensions["runner_adapter"] = _ExactEvalRunner()
+    try:
+        for spec, item in zip(BEGINNER_PROBLEMS, first):
+            detail = stud_c.get(f"/api/problems/{item['problem_id']}").get_json()["problem"]
+            assert detail["topic"] == "Basic Programming"
+            assert detail["difficulty"] == "easy"
+            assert detail["allowed_languages"] == ["c", "cpp", "java", "python"]
+            assert detail["memory_limit_mb"] == 128
+            assert detail["hidden_case_count"] == 5
+            assert "hidden_cases" not in detail
+
+            # Verify sample case expected output matches mathematical definition
+            s_vals = [int(x) for x in detail["sample_cases"][0]["input"].strip().split()]
+            assert str(ops[spec["title"]](s_vals)) == detail["sample_cases"][0]["output"].strip()
+
+            # Verify Run Code on Sample 1
+            r = stud_c.post(
+                "/api/runs",
+                json={
+                    "problem_id": item["problem_id"],
+                    "language": "python",
+                    "source": spec["title"],
+                    "input_source": "sample",
+                    "sample_index": 0,
+                },
+                headers=stud_h,
+            )
+            assert r.status_code == 200
+            assert r.get_json()["run"]["stdout"].strip() == detail["sample_cases"][0]["output"].strip()
+
+            # Verify Submit grades 5/5 accepted
+            sub = stud_c.post(
+                "/api/submissions",
+                json={
+                    "problem_id": item["problem_id"],
+                    "language": "cpp",
+                    "source": spec["title"],
+                    "client_request_id": f"beg-{item['problem_id']}",
+                },
+                headers=stud_h,
+            )
+            assert sub.status_code == 200
+            sub_data = sub.get_json()["submission"]
+            assert sub_data["verdict"] == "accepted"
+            assert sub_data["passed_count"] == 5
+            assert sub_data["total_count"] == 5
+    finally:
+        app.config["SYNC_EXECUTION_ENABLED"] = old_sync
+

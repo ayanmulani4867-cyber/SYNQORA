@@ -99,3 +99,20 @@ def register_cli(app) -> None:
         ensure_indexes(db)
         res = ensure_bootstrap_admin(db, current_app.config)
         click.echo(f"bootstrap-admin result: created={res['created']} reason={res['reason']}")
+
+    @app.cli.command("seed-beginner-problems")
+    @click.option("--admin", "admin_ident", default=None, help="Admin username or email that owns the seeded problems.")
+    def seed_beginner_problems_cmd(admin_ident: str | None):
+        """Idempotently add and publish the 5 Basic Programming beginner problems."""
+        from backend.services.problem_service import seed_beginner_problems
+
+        db = get_db()
+        ensure_indexes(db)
+        try:
+            results = seed_beginner_problems(admin_identifier=admin_ident)
+        except RuntimeError as exc:
+            raise click.ClickException(str(exc)) from exc
+        for item in results:
+            verb = "Created & published" if item["created"] else "Already exists (skipped)"
+            click.echo(f"{verb}: {item['title']} (id={item['problem_id']}, status={item['status']})")
+

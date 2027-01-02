@@ -73,10 +73,20 @@ def test_onlinecompiler_auto_selected_and_java_memory_floor():
     assert res["memory_kb"] == 235520
 
     # Tabs, spaces, negative numbers, and empty stdin preserved verbatim
-    runner.execute("python", "print(1)", stdin="-5\t10\n-20  30")
+    runner.execute("python", "print(1)", stdin="-5\t10\n-20  30", memory_limit_mb=16)
     assert captured["json"]["input"] == "-5\t10\n-20  30"
-    runner.execute("c", "int main(){}", stdin="")
+    assert captured["json"]["memory_limit"] == 128  # Python 3.14 floor avoids false exit-137 OOM on errors
+    runner.execute("c", "int main(){}", stdin="", memory_limit_mb=16)
     assert captured["json"]["input"] == ""
+    assert captured["json"]["memory_limit"] == 128
+    runner.execute("cpp", "int main(){}", stdin="1 2", memory_limit_mb=16)
+    assert captured["json"]["memory_limit"] == 128
+    runner.execute("cpp", "int main(){}", stdin="1 2", memory_limit_mb=256)
+    assert captured["json"]["memory_limit"] == 256
+    runner.execute("python", "print(1)", stdin="", memory_limit_mb=1024)
+    assert captured["json"]["memory_limit"] == 512
+    runner.close()  # Must not raise AttributeError when _custom_session is set
+
 
 
 def test_onlinecompiler_error_classification_and_http_error():
