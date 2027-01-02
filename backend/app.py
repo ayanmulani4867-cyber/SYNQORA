@@ -55,6 +55,21 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     except Exception:
         app.logger.warning("MongoDB unreachable during startup; indexes/bootstrap deferred.")
 
+    # Idempotently publish the 5 easy Basic Programming problems on live startups (skipped in TESTING).
+    # Deduplicates by slug, case-insensitive title, and client_form_id; never modifies existing problems.
+    import os
+    auto_seed = str(os.environ.get("AUTO_SEED_BEGINNER_PROBLEMS", "true")).strip().lower() not in {"0", "false", "no", "off"}
+    if auto_seed and not app.config.get("TESTING"):
+        try:
+            with app.app_context():
+                from backend.services.problem_service import seed_beginner_problems
+                seeded = seed_beginner_problems()
+                created_count = sum(1 for item in seeded if item.get("created"))
+                if created_count:
+                    app.logger.info("Auto-seeded %d easy Basic Programming problem(s).", created_count)
+        except Exception as exc:
+            app.logger.warning("Beginner problem auto-seed skipped on startup: %s", exc)
+
     _PW_CHANGE_ALLOWLIST = {
         "/api/auth/me",
         "/api/auth/csrf",
