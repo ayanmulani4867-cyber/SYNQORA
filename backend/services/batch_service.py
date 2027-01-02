@@ -205,8 +205,143 @@ def remove_batch_member(actor: dict[str, Any], batch_id: str, member_user_id: st
         return {"error": "Batch not found."}, 404
     if actor["role"] != "admin" and batch["owner_id"] != actor["_id"]:
         return {"error": "Forbidden."}, 403
-    db.batch_memberships.update_one(
+    res = db.batch_memberships.update_one(
         {"batch_id": bid, "user_id": uid},
-        {"$set": {"status": "removed", "removed_at": utcnow()}},
+        {"$set": {"status": "removed", "removed_at": utcnow(), "removed_by": str(actor["_id"])}},
     )
+    if res.modified_count:
+        log_audit(db, actor["_id"], "batch.member_removed", "batch", bid, {"member_id": str(uid)}, actor_role=actor["role"])
     return {"removed": True}, 200
+
+
+def restore_batch_member(actor: dict[str, Any], batch_id: str, member_user_id: str) -> tuple[dict[str, Any], int]:
+    bid = parse_object_id(batch_id)
+    uid = parse_object_id(member_user_id)
+    if bid is None or uid is None:
+        return {"error": "Invalid ID."}, 400
+    db = get_db()
+    batch = db.batches.find_one({"_id": bid})
+    if not batch:
+        return {"error": "Batch not found."}, 404
+    if actor["role"] != "admin" and batch["owner_id"] != actor["_id"]:
+        return {"error": "Forbidden."}, 403
+    existing = db.batch_memberships.find_one({"batch_id": bid, "user_id": uid})
+    if not existing:
+        return {"error": "Member not found in this batch."}, 404
+    if existing.get("status") != "active":
+        db.batch_memberships.update_one(
+            {"_id": existing["_id"]},
+            {
+                "$set": {"status": "active", "restored_at": utcnow(), "restored_by": str(actor["_id"])},
+                "$unset": {"removed_at": "", "removed_by": ""},
+            },
+        )
+        log_audit(db, actor["_id"], "batch.member_restored", "batch", bid, {"member_id": str(uid)}, actor_role=actor["role"])
+    count = db.batch_memberships.count_documents({"batch_id": bid, "status": "active"})
+    return {"restored": True, "member_count": count}, 200
+
+
+def add_batch_member(actor: dict[str, Any], batch_id: str, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    bid = parse_object_id(batch_id)
+    if bid is None:
+        return {"error": "Batch not found."}, 404
+    db = get_db()
+    batch = db.batches.find_one({"_id": bid})
+    if not batch:
+        return {"error": "Batch not found."}, 404
+    if actor["role"] != "admin" and batch["owner_id"] != actor["_id"]:
+        return {"error": "Forbidden."}, 403
+
+    raw_ident = str(
+        payload.get("identifier")
+        or payload.get("email")
+        or payload.get("username")
+        or ""
+    ).strip()
+    if not raw_ident or len(raw_ident) > 160:
+        return {"error": "Enter a valid student email or username."}, 400
+
+    ident_low = raw_ident.lower()
+    user_doc = db.users.find_one(
+        {"$or": [{"email": ident_low}, {"username": ident_low}]},
+        {"username": 1, "full_name": 1, "email": 1, "role": 1, "disabled": 1},
+    )
+    if not user_doc:
+        # Case-insensitive fallback if legacy records have mixed case.
+        import re
+        pat = {"$regex": f"^{re.escape(raw_ident)}$", "$options": "i"}
+        user_doc = db.users.find_one(
+            {"$or": [{"email": pat}, {"username": pat}]},
+            {"username": 1, "full_name": 1, "email": 1, "role": 1, "disabled": 1},
+        )
+    if not user_doc:
+        return {"error": "No registered account found with that email or username."}, 404
+    if user_doc.get("disabled"):
+        return {"error": "That account is currently disabled."}, 400
+
+    uid = user_doc["_id"]
+    now = utcnow()
+    existing = db.batch_memberships.find_one({"batch_id": bid, "user_id": uid})
+    if existing:
+        if existing.get("status") == "removed":
+            db.batch_memberships.update_one(
+                {"_id": existing["_id"]},
+                {
+                    "$set": {"status": "active", "restored_at": now, "restored_by": str(actor["_id"])},
+                    "$unset": {"removed_at": "", "removed_by": ""},
+                },
+            )
+            log_audit(db, actor["_id"], "batch.member_restored", "batch", bid, {"member_id": str(uid)}, actor_role=actor["role"])
+            count = db.batch_memberships.count_documents({"batch_id": bid, "status": "active"})
+            return {
+                "added": True,
+                "restored": True,
+                "already_member": False,
+                "member": {
+                    "user_id": str(uid),
+                    "username": user_doc["username"],
+                    "full_name": user_doc.get("full_name") or user_doc["username"],
+                    "email": user_doc["email"],
+                    "status": "active",
+                },
+                "member_count": count,
+            }, 200
+        count = db.batch_memberships.count_documents({"batch_id": bid, "status": "active"})
+        return {
+            "added": False,
+            "restored": False,
+            "already_member": True,
+            "member": {
+                "user_id": str(uid),
+                "username": user_doc["username"],
+                "full_name": user_doc.get("full_name") or user_doc["username"],
+                "email": user_doc["email"],
+                "status": "active",
+            },
+            "member_count": count,
+        }, 200
+
+    db.batch_memberships.insert_one(
+        {
+            "batch_id": bid,
+            "user_id": uid,
+            "status": "active",
+            "joined_at": now,
+            "added_by": str(actor["_id"]),
+        }
+    )
+    log_audit(db, actor["_id"], "batch.member_added", "batch", bid, {"member_id": str(uid)}, actor_role=actor["role"])
+    count = db.batch_memberships.count_documents({"batch_id": bid, "status": "active"})
+    return {
+        "added": True,
+        "restored": False,
+        "already_member": False,
+        "member": {
+            "user_id": str(uid),
+            "username": user_doc["username"],
+            "full_name": user_doc.get("full_name") or user_doc["username"],
+            "email": user_doc["email"],
+            "status": "active",
+        },
+        "member_count": count,
+    }, 201

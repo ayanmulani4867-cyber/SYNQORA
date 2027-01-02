@@ -402,3 +402,56 @@ def test_exam_run_submit_and_inline_finalize_preservation(app, monkeypatch):
     assert res_stale["stale_snapshot"] is True
     assert res_stale["live_pending_count"] == 0
 
+
+def test_batch_add_remove_and_readd_permissions(app):
+    """Faculty/admin can add students by email/username, remove them, and re-add them."""
+    make_user(app, "fac1@example.com", "fac_one", role="faculty", faculty_status="approved")
+    make_user(app, "fac2@example.com", "fac_two", role="faculty", faculty_status="approved")
+    s1 = make_user(app, "batchstu@example.com", "batch_stu")
+
+    f1_c, f1_h = login_client(app, "fac1@example.com")
+    f2_c, f2_h = login_client(app, "fac2@example.com")
+    s1_c, s1_h = login_client(app, "batchstu@example.com")
+
+    batch = f1_c.post("/api/batches", json={"name": "CS-A", "description": "Intro"}, headers=f1_h).get_json()["batch"]
+    bid = batch["id"]
+
+    # Unauthorized faculty and students cannot add or restore members.
+    assert f2_c.post(f"/api/batches/{bid}/members", json={"identifier": "batchstu@example.com"}, headers=f2_h).status_code == 403
+    assert s1_c.post(f"/api/batches/{bid}/members", json={"identifier": "batchstu@example.com"}, headers=s1_h).status_code == 403
+
+    # Unknown account returns 404.
+    assert f1_c.post(f"/api/batches/{bid}/members", json={"identifier": "nobody@example.com"}, headers=f1_h).status_code == 404
+
+    # Add student directly by email -> 201 active.
+    add_res = f1_c.post(f"/api/batches/{bid}/members", json={"identifier": "batchstu@example.com"}, headers=f1_h)
+    assert add_res.status_code == 201
+    assert add_res.get_json()["added"] is True
+    assert add_res.get_json()["member_count"] == 1
+
+    # Duplicate add is idempotent.
+    dup = f1_c.post(f"/api/batches/{bid}/members", json={"identifier": "batch_stu"}, headers=f1_h)
+    assert dup.status_code == 200 and dup.get_json()["already_member"] is True
+
+    # Remove student -> status removed, student cannot self-rejoin by code.
+    rem = f1_c.delete(f"/api/batches/{bid}/members/{s1['_id']}", headers=f1_h)
+    assert rem.status_code == 200
+    assert s1_c.post("/api/batches/join", json={"code": batch["invite_code"]}, headers=s1_h).status_code == 403
+
+    # Another faculty cannot restore.
+    assert f2_c.post(f"/api/batches/{bid}/members/{s1['_id']}/restore", headers=f2_h).status_code == 403
+
+    # Owner faculty re-adds student via restore endpoint.
+    rst = f1_c.post(f"/api/batches/{bid}/members/{s1['_id']}/restore", headers=f1_h)
+    assert rst.status_code == 200
+    assert rst.get_json()["restored"] is True
+    assert rst.get_json()["member_count"] == 1
+
+    # Removing again and adding via email restores cleanly too.
+    assert f1_c.delete(f"/api/batches/{bid}/members/{s1['_id']}", headers=f1_h).status_code == 200
+    readd = f1_c.post(f"/api/batches/{bid}/members", json={"identifier": "BATCHSTU@EXAMPLE.COM"}, headers=f1_h)
+    assert readd.status_code == 200
+    assert readd.get_json()["restored"] is True
+    assert readd.get_json()["member_count"] == 1
+
+

@@ -621,6 +621,9 @@ export function FacultyBatchesPage() {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [rosterModal, setRosterModal] = useState(null);
+  const [memberIdent, setMemberIdent] = useState("");
+  const [addingMember, setAddingMember] = useState(false);
+  const [rosterError, setRosterError] = useState("");
   const [error, setError] = useState("");
 
   async function load() {
@@ -652,6 +655,7 @@ export function FacultyBatchesPage() {
   }
 
   async function openRoster(batchId) {
+    setRosterError("");
     try {
       const res = await apiRequest(`/api/batches/${batchId}`);
       setRosterModal(res);
@@ -670,13 +674,57 @@ export function FacultyBatchesPage() {
     }
   }
 
+  async function addMember(e) {
+    e.preventDefault();
+    if (!rosterModal) return;
+    const ident = memberIdent.trim();
+    if (!ident) return;
+    setRosterError("");
+    setAddingMember(true);
+    try {
+      const res = await apiRequest(`/api/batches/${rosterModal.batch.id}/members`, {
+        method: "POST",
+        body: { identifier: ident },
+      });
+      setMemberIdent("");
+      if (res.already_member) {
+        toast.info(`${res.member?.full_name || ident} is already active in this batch.`);
+      } else if (res.restored) {
+        toast.success(`Re-added ${res.member?.full_name || ident} to batch.`);
+      } else {
+        toast.success(`Added ${res.member?.full_name || ident} to batch.`);
+      }
+      await openRoster(rosterModal.batch.id);
+      await load();
+    } catch (err) {
+      setRosterError(err.message);
+    } finally {
+      setAddingMember(false);
+    }
+  }
+
   async function removeMember(batchId, userId) {
+    setRosterError("");
     try {
       await apiRequest(`/api/batches/${batchId}/members/${userId}`, { method: "DELETE" });
       toast.success("Member removed from batch.");
       await openRoster(batchId);
       await load();
     } catch (e) {
+      setRosterError(e.message);
+      toast.error(e.message);
+    }
+  }
+
+  async function restoreMember(batchId, userId) {
+    setRosterError("");
+    try {
+      await apiRequest(`/api/batches/${batchId}/members/${userId}/restore`, { method: "POST" });
+      toast.success("Member re-added to batch.");
+      await openRoster(batchId);
+      await load();
+    } catch (e) {
+      setRosterError(e.message);
       toast.error(e.message);
     }
   }
@@ -744,15 +792,55 @@ export function FacultyBatchesPage() {
           className="cz-modal-overlay"
           role="dialog"
           aria-modal="true"
-          onClick={(e) => e.target === e.currentTarget && setRosterModal(null)}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setRosterModal(null);
+              setMemberIdent("");
+              setRosterError("");
+            }
+          }}
         >
-          <div className="cz-modal cz-modal-anim" style={{ maxWidth: 640, maxHeight: "85vh", overflowY: "auto" }}>
+          <div className="cz-modal cz-modal-anim" style={{ maxWidth: 680, maxHeight: "85vh", overflowY: "auto" }}>
             <div className="cz-card-header">
               <h2 className="cz-card-title">Batch Roster — {rosterModal.batch.name}</h2>
-              <button type="button" className="cz-icon-btn" aria-label="Close" onClick={() => setRosterModal(null)}><X size={18} /></button>
+              <button
+                type="button"
+                className="cz-icon-btn"
+                aria-label="Close"
+                onClick={() => {
+                  setRosterModal(null);
+                  setMemberIdent("");
+                  setRosterError("");
+                }}
+              >
+                <X size={18} />
+              </button>
             </div>
+
+            <form
+              onSubmit={addMember}
+              style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 14 }}
+            >
+              <div className="cz-field" style={{ flex: "1 1 240px" }}>
+                <label htmlFor="batch-add-student">Add or Re-add Student (email or username)</label>
+                <input
+                  id="batch-add-student"
+                  className="cz-input"
+                  placeholder="student@example.com or username"
+                  value={memberIdent}
+                  onChange={(e) => setMemberIdent(e.target.value)}
+                  required
+                />
+              </div>
+              <button type="submit" className="cz-btn cz-btn-primary cz-btn-sm" disabled={addingMember} style={{ minHeight: 38 }}>
+                <UserCheck size={14} /> {addingMember ? "Adding…" : "Add Student"}
+              </button>
+            </form>
+
+            {rosterError && <div className="cz-alert cz-alert-error" role="alert" style={{ marginBottom: 12 }}>{rosterError}</div>}
+
             {!rosterModal.members?.length ? (
-              <div className="cz-empty">No enrolled members yet. Share invite code <code>{rosterModal.batch.invite_code}</code>.</div>
+              <div className="cz-empty">No enrolled members yet. Share invite code <code>{rosterModal.batch.invite_code}</code> or add a student above.</div>
             ) : (
               <div className="cz-table-wrap">
                 <table className="cz-table">
@@ -764,9 +852,13 @@ export function FacultyBatchesPage() {
                         <td>{m.email}</td>
                         <td><span className={`cz-badge ${m.status === "active" ? "cz-badge-success" : "cz-badge-danger"}`}>{m.status}</span></td>
                         <td>
-                          {m.status === "active" && (
+                          {m.status === "active" ? (
                             <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => removeMember(rosterModal.batch.id, m.user_id)}>
                               Remove
+                            </button>
+                          ) : (
+                            <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => restoreMember(rosterModal.batch.id, m.user_id)}>
+                              <UserCheck size={13} /> Re-add
                             </button>
                           )}
                         </td>

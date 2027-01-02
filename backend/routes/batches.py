@@ -6,11 +6,13 @@ from flask import Blueprint, g, jsonify, request
 
 from backend.security import require_auth, require_roles
 from backend.services.batch_service import (
+    add_batch_member,
     create_batch,
     get_batch_detail,
     join_batch_by_code,
     list_batches,
     remove_batch_member,
+    restore_batch_member,
     rotate_batch_code,
 )
 
@@ -50,6 +52,21 @@ def detail_route(batch_id: str):
 @require_roles("faculty", "admin", approved_faculty=True)
 def rotate_route(batch_id: str):
     body, status = rotate_batch_code(g.current_user, batch_id)
+    return jsonify(body), status
+
+
+@batches_bp.post("/<batch_id>/members")
+@require_roles("faculty", "admin", approved_faculty=True)
+def add_member_route(batch_id: str):
+    payload = request.get_json(silent=True) or {}
+    body, status = add_batch_member(g.current_user, batch_id, payload)
+    return jsonify(body), status
+
+
+@batches_bp.post("/<batch_id>/members/<member_user_id>/restore")
+@require_roles("faculty", "admin", approved_faculty=True)
+def restore_member_route(batch_id: str, member_user_id: str):
+    body, status = restore_batch_member(g.current_user, batch_id, member_user_id)
     return jsonify(body), status
 
 
