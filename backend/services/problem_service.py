@@ -853,12 +853,12 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "topic": "Basic Programming",
         "difficulty": "easy",
         "statement": (
-            "Read two integers and print their sum.\n\n"
-            "Use standard input and standard output with no prompt messages.\n"
-            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+            "Given two integers `a` and `b`, return their sum (`a + b`).\n\n"
+            "You do not need to call `input()` or assign `a = 10`, `b = 20` yourself — SYNQORA passes each test case automatically through the function parameters.\n"
+            "Standard `stdin/stdout` programs are also accepted (print only the final number)."
         ),
-        "input_format": "A single line containing two space-separated integers a and b.",
-        "output_format": "Print a single integer representing a + b.",
+        "input_format": "Two integers a and b (passed as function parameters, or space-separated on one line via stdin).",
+        "output_format": "Return a single integer representing a + b (or print only the result in stdin/stdout mode).",
         "constraints": "-1000000 <= a, b <= 1000000",
         "allowed_languages": ["c", "cpp", "java", "python"],
         "time_limit_ms": 1000,
@@ -866,7 +866,7 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "checker_mode": "token",
         "visibility": "public",
         "sample_cases": [
-            {"input": "10 20\n", "output": "30", "explanation": "10 + 20 = 30."}
+            {"input": "10 20\n", "output": "30", "explanation": "add(10, 20) = 30."}
         ],
         "function_spec": {
             "name": "add",
@@ -886,12 +886,12 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "topic": "Basic Programming",
         "difficulty": "easy",
         "statement": (
-            "Read two integers and print the first number minus the second number.\n\n"
-            "Use standard input and standard output with no prompt messages.\n"
-            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+            "Given two integers `a` and `b`, return the first number minus the second number (`a - b`).\n\n"
+            "You do not need to call `input()` or assign `a = 20`, `b = 10` yourself — SYNQORA passes each test case automatically through the function parameters.\n"
+            "Standard `stdin/stdout` programs are also accepted (print only the final number)."
         ),
-        "input_format": "A single line containing two space-separated integers a and b.",
-        "output_format": "Print a single integer representing a - b.",
+        "input_format": "Two integers a and b (passed as function parameters, or space-separated on one line via stdin).",
+        "output_format": "Return a single integer representing a - b (or print only the result in stdin/stdout mode).",
         "constraints": "-1000000 <= a, b <= 1000000",
         "allowed_languages": ["c", "cpp", "java", "python"],
         "time_limit_ms": 1000,
@@ -899,7 +899,7 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "checker_mode": "token",
         "visibility": "public",
         "sample_cases": [
-            {"input": "20 10\n", "output": "10", "explanation": "20 - 10 = 10."}
+            {"input": "20 10\n", "output": "10", "explanation": "subtract(20, 10) = 10."}
         ],
         "function_spec": {
             "name": "subtract",
@@ -919,12 +919,12 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "topic": "Basic Programming",
         "difficulty": "easy",
         "statement": (
-            "Read two integers and print their product.\n\n"
-            "Use standard input and standard output with no prompt messages.\n"
-            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+            "Given two integers `a` and `b`, return their product (`a * b`).\n\n"
+            "You do not need to call `input()` or assign `a = 5`, `b = 4` yourself — SYNQORA passes each test case automatically through the function parameters.\n"
+            "Standard `stdin/stdout` programs are also accepted (print only the final number)."
         ),
-        "input_format": "A single line containing two space-separated integers a and b.",
-        "output_format": "Print a single integer representing a * b.",
+        "input_format": "Two integers a and b (passed as function parameters, or space-separated on one line via stdin).",
+        "output_format": "Return a single integer representing a * b (or print only the result in stdin/stdout mode).",
         "constraints": "-10000 <= a, b <= 10000",
         "allowed_languages": ["c", "cpp", "java", "python"],
         "time_limit_ms": 1000,
@@ -932,7 +932,7 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "checker_mode": "token",
         "visibility": "public",
         "sample_cases": [
-            {"input": "5 4\n", "output": "20", "explanation": "5 * 4 = 20."}
+            {"input": "5 4\n", "output": "20", "explanation": "multiply(5, 4) = 20."}
         ],
         "function_spec": {
             "name": "multiply",
@@ -952,12 +952,12 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "topic": "Basic Programming",
         "difficulty": "easy",
         "statement": (
-            "Read an integer and print its square.\n\n"
-            "Use standard input and standard output with no prompt messages.\n"
-            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+            "Given an integer `n`, return its square (`n * n`).\n\n"
+            "You do not need to call `input()` or assign `n = 6` yourself — SYNQORA passes each test case automatically through parameter `n`.\n"
+            "Standard `stdin/stdout` programs are also accepted (print only the final number)."
         ),
-        "input_format": "A single line containing one integer n.",
-        "output_format": "Print a single integer representing n * n.",
+        "input_format": "One integer n (passed as a function parameter, or via stdin).",
+        "output_format": "Return a single integer representing n * n (or print only the result in stdin/stdout mode).",
         "constraints": "-10000 <= n <= 10000",
         "allowed_languages": ["c", "cpp", "java", "python"],
         "time_limit_ms": 1000,
@@ -965,7 +965,7 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "checker_mode": "token",
         "visibility": "public",
         "sample_cases": [
-            {"input": "6\n", "output": "36", "explanation": "6 * 6 = 36."}
+            {"input": "6\n", "output": "36", "explanation": "square(6) = 36."}
         ],
         "function_spec": {
             "name": "square",
@@ -985,12 +985,12 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "topic": "Basic Programming",
         "difficulty": "easy",
         "statement": (
-            "Read an integer and print its cube.\n\n"
-            "Use standard input and standard output with no prompt messages.\n"
-            "Java requirement: place your solution in a public class named `Main` with `public static void main(String[] args)`."
+            "Given an integer `n`, return its cube (`n * n * n`).\n\n"
+            "You do not need to call `input()` or assign `n = 3` yourself — SYNQORA passes each test case automatically through parameter `n`.\n"
+            "Standard `stdin/stdout` programs are also accepted (print only the final number)."
         ),
-        "input_format": "A single line containing one integer n.",
-        "output_format": "Print a single integer representing n * n * n.",
+        "input_format": "One integer n (passed as a function parameter, or via stdin).",
+        "output_format": "Return a single integer representing n * n * n (or print only the result in stdin/stdout mode).",
         "constraints": "-1000 <= n <= 1000",
         "allowed_languages": ["c", "cpp", "java", "python"],
         "time_limit_ms": 1000,
@@ -998,7 +998,7 @@ BEGINNER_PROBLEMS: tuple[dict[str, Any], ...] = (
         "checker_mode": "token",
         "visibility": "public",
         "sample_cases": [
-            {"input": "3\n", "output": "27", "explanation": "3 * 3 * 3 = 27."}
+            {"input": "3\n", "output": "27", "explanation": "cube(3) = 27."}
         ],
         "function_spec": {
             "name": "cube",
@@ -1129,10 +1129,11 @@ def repair_malformed_sample_addition_problem(actor: dict[str, Any] | None = None
     }
 
 
+_SPEC_BY_SLUG: dict[str, dict[str, Any]] = {
+    _slugify(spec["title"]): spec for spec in BEGINNER_PROBLEMS
+}
 _DEFAULT_FUNCTION_SPECS: dict[str, dict[str, Any]] = {
-    _slugify(spec["title"]): spec["function_spec"]
-    for spec in BEGINNER_PROBLEMS
-    if spec.get("function_spec")
+    slug: spec["function_spec"] for slug, spec in _SPEC_BY_SLUG.items() if spec.get("function_spec")
 }
 _DEFAULT_FUNCTION_SPECS["addition-of-two-numbers"] = {
     "name": "add",
@@ -1142,15 +1143,45 @@ _DEFAULT_FUNCTION_SPECS["addition-of-two-numbers"] = {
 
 
 def ensure_beginner_function_specs(actor: dict[str, Any] | None = None) -> int:
-    """Idempotently attach function_spec metadata to the 6 beginner/basic problems if missing.
+    """Idempotently attach function_spec and dual-mode instructions to the 6 beginner/basic problems.
 
-    Preserves version history and skips any problem that already has a function_spec.
+    Preserves version history and skips any problem already up to date.
     """
     db = get_db()
     upgraded = 0
     for slug, fn_spec in _DEFAULT_FUNCTION_SPECS.items():
         doc = db.problems.find_one({"slug": slug})
-        if not doc or doc.get("function_spec"):
+        if not doc:
+            continue
+        updates: dict[str, Any] = {}
+        if not doc.get("function_spec"):
+            updates["function_spec"] = fn_spec
+
+        spec = _SPEC_BY_SLUG.get(slug)
+        cur_stmt = str(doc.get("statement") or "")
+        if spec and "Use standard input and standard output with no prompt messages." in cur_stmt:
+            updates.update(
+                {
+                    "statement": spec["statement"],
+                    "input_format": spec["input_format"],
+                    "output_format": spec["output_format"],
+                    "sample_cases": spec["sample_cases"],
+                }
+            )
+        elif slug == "addition-of-two-numbers" and "read two integers from the user" in cur_stmt.lower():
+            updates.update(
+                {
+                    "statement": (
+                        "Given two integers `a` and `b`, return their sum (`a + b`).\n\n"
+                        "You do not need to call `input()` or assign `a = 10`, `b = 20` yourself — SYNQORA passes each test case automatically through the function parameters.\n"
+                        "Standard `stdin/stdout` programs are also accepted (print only the final number)."
+                    ),
+                    "input_format": "Two integers a and b (passed as function parameters, or space-separated on one line via stdin).",
+                    "output_format": "Return a single integer representing a + b (or print only the result in stdin/stdout mode).",
+                }
+            )
+
+        if not updates:
             continue
         if actor is None:
             actor = db.users.find_one({"role": "admin", "status": "active"}, sort=[("created_at", 1)])
@@ -1158,10 +1189,11 @@ def ensure_beginner_function_specs(actor: dict[str, Any] | None = None) -> int:
                 return upgraded
         if actor.get("role") != "admin":
             raise RuntimeError("ensure_beginner_function_specs requires an admin actor.")
-        _, status = update_problem(actor, str(doc["_id"]), {"function_spec": fn_spec})
+        _, status = update_problem(actor, str(doc["_id"]), updates)
         if status == 200:
             upgraded += 1
     return upgraded
+
 
 
 

@@ -81,7 +81,7 @@ def test_execution_wraps_function_and_preserves_original_source(app):
             "topic": "Basics",
             "difficulty": "easy",
             "visibility": "public",
-            "statement": "Add two integers.",
+            "statement": "Write a program to read two integers from the user and calculate their sum",
             "input_format": "Two integers",
             "output_format": "Sum",
             "allowed_languages": ["c", "cpp", "java", "python"],
@@ -100,6 +100,9 @@ def test_execution_wraps_function_and_preserves_original_source(app):
         seeded = seed_beginner_problems(actor=admin)
         assert ensure_beginner_function_specs(actor=admin) == 1
         assert ensure_beginner_function_specs(actor=admin) == 0  # idempotent
+
+    legacy_after = stud_c.get(f"/api/problems/{legacy_id}").get_json()["problem"]
+    assert "do not need to call `input()`" in legacy_after["statement"]
 
     cube_id = [s["problem_id"] for s in seeded if s["title"] == "Find the Cube of a Number"][0]
     detail = stud_c.get(f"/api/problems/{cube_id}").get_json()["problem"]

@@ -449,3 +449,14 @@ export function formatFunctionSignature(language, functionSpec) {
   return "";
 }
 
+export function formatSampleCall(functionSpec, sampleCase) {
+  if (!functionSpec?.name || !sampleCase) return "";
+  const tokens = String(sampleCase.input ?? "").trim().split(/\s+/).filter(Boolean);
+  const expectedCount = Array.isArray(functionSpec.params) ? functionSpec.params.length : 0;
+  if (!tokens.length || (expectedCount > 0 && tokens.length < expectedCount)) return "";
+  const args = expectedCount > 0 ? tokens.slice(0, expectedCount).join(", ") : tokens.join(", ");
+  const out = String(sampleCase.output ?? "").trim();
+  return out ? `${functionSpec.name}(${args}) → ${out}` : `${functionSpec.name}(${args})`;
+}
+
+

@@ -24,6 +24,7 @@ import {
   ConfirmModal,
   formatFunctionSignature,
   formatRunOutcome,
+  formatSampleCall,
   formatVerdict,
   InlineCodeText,
   inspectStdinWarnings,
@@ -663,7 +664,8 @@ export default function PracticeWorkspace() {
   const sampleCases = problem?.sample_cases || [];
   const safeSampleIdx = sampleCases.length ? Math.max(0, Math.min(sampleCases.length - 1, selectedSampleIdx)) : 0;
   const activeSampleInput = sampleCases[safeSampleIdx]?.input == null ? "" : String(sampleCases[safeSampleIdx].input);
-  const activeSampleLineCount = activeSampleInput ? activeSampleInput.split("\n").length : 0;
+  const activeSampleDisplay = activeSampleInput.endsWith("\n") ? activeSampleInput.slice(0, -1) : activeSampleInput;
+  const activeSampleLineCount = activeSampleDisplay ? activeSampleDisplay.split("\n").length : 0;
   const activeSampleBytes = utf8ByteLength(activeSampleInput);
   const activeSampleWarnings = inspectStdinWarnings(activeSampleInput);
   const customLineCount = customStdin ? customStdin.split("\n").length : 0;
@@ -861,19 +863,37 @@ export default function PracticeWorkspace() {
           {problem.function_spec && (
             <div className="cz-alert cz-alert-info" style={{ marginTop: 16 }}>
               <div>
-                <strong>Function mode (no manual input needed):</strong> Define this function and <code>return</code> the answer — no <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code> required (full <code>stdin/stdout</code> programs also work).
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <strong>Function mode (recommended — no manual input needed):</strong>
+                  <button
+                    type="button"
+                    className="cz-btn cz-btn-secondary cz-btn-sm"
+                    style={{ padding: "3px 8px", fontSize: "0.75rem" }}
+                    onClick={() => copySample(formatFunctionSignature(language, problem.function_spec), 999)}
+                  >
+                    {copiedIdx === 999 ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy signature</>}
+                  </button>
+                </div>
                 <pre className="cz-sample-box" style={{ marginTop: 8, padding: "8px 10px" }}>
                   {formatFunctionSignature(language, problem.function_spec)}
                 </pre>
+                <div style={{ marginTop: 6, fontSize: "0.8rem", color: "var(--cz-text-secondary)" }}>
+                  {formatSampleCall(problem.function_spec, sampleCases[0]) && (
+                    <>Example call: <code className="cz-inline-code">{formatSampleCall(problem.function_spec, sampleCases[0])}</code> · </>
+                  )}
+                  Return the result for <strong>any</strong> input passed in (hidden tests check 0, negatives, and larger numbers automatically). Full <code>stdin/stdout</code> programs also work.
+                </div>
               </div>
             </div>
           )}
 
-          <div className="cz-alert cz-alert-info" style={{ marginTop: 12 }}>
-            <div>
-              <strong>Java requirement:</strong> Use <code>class Solution</code> (function mode) or public class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank. <strong>Output tip:</strong> print only the final answer (avoid prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>).
+          {(!problem.function_spec || language === "java") && (
+            <div className="cz-alert cz-alert-info" style={{ marginTop: 12 }}>
+              <div>
+                <strong>Java requirement:</strong> Use <code>class Solution</code> (function mode) or public class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank. <strong>Output tip:</strong> return or print only the final answer (no prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>).
+              </div>
             </div>
-          </div>
+          )}
 
           <h2 style={{ fontSize: "0.92rem", fontWeight: 700, marginTop: 18 }}>Input Format</h2>
           <p style={{ fontSize: "0.88rem", color: "var(--cz-text-secondary)", marginTop: 4 }}>{problem.input_format}</p>
