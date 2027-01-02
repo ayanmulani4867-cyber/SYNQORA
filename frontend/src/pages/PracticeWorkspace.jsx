@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { ThemeToggle, useTheme } from "../context/ThemeContext.jsx";
 import { getSwrData, getSwrGen, makeSwrScope, setSwrData } from "../swrCache.js";
 import {
   ConfirmModal,
@@ -94,6 +95,7 @@ function sleepAbortable(ms, signal) {
 export default function PracticeWorkspace() {
   const { id } = useParams();
   const { user, sessionMode, loading: authLoading, runnerConfigured, readyChecked, refreshReady } = useAuth();
+  const { isDark } = useTheme();
   const swrScope = makeSwrScope(user, sessionMode);
   const toast = useToast();
   const initialProb = getSwrData(swrScope, `/api/problems/${id}`, 60000)?.problem || null;
@@ -778,6 +780,7 @@ export default function PracticeWorkspace() {
               )}
             </>
           )}
+          <ThemeToggle compact />
           <button
             type="button"
             className="cz-btn cz-btn-secondary cz-btn-sm"
@@ -972,6 +975,8 @@ export default function PracticeWorkspace() {
                   resize: "none",
                   outline: "none",
                   lineHeight: 1.55,
+                  background: "var(--cz-surface)",
+                  color: "var(--cz-text)",
                 }}
               />
             ) : (
@@ -981,13 +986,14 @@ export default function PracticeWorkspace() {
                     aria-label="Source code editor fallback"
                     value={source}
                     onChange={(e) => handleCodeChange(e.target.value)}
-                    style={{ width: "100%", height: "100%", border: "none", padding: 14, fontFamily: "var(--cz-font-mono)" }}
+                    style={{ width: "100%", height: "100%", border: "none", padding: 14, fontFamily: "var(--cz-font-mono)", background: "var(--cz-surface)", color: "var(--cz-text)" }}
                   />
                 }
               >
                 <MonacoEditor
                   height="100%"
                   language={MONACO_LANG_MAP[language] || "plaintext"}
+                  theme={isDark ? "vs-dark" : "light"}
                   value={source}
                   onChange={handleCodeChange}
                   options={PRACTICE_MONACO_OPTIONS}
@@ -1138,7 +1144,7 @@ export default function PracticeWorkspace() {
                     placeholder={"Enter raw program input here (supports multiple lines, spaces, tabs, negatives)…\nExample:\n10\n20"}
                   />
                   {customInputErr && (
-                    <div className="cz-ide-input-warn" role="alert" style={{ color: "#991b1b", background: "#fef2f2", borderTopColor: "#fecaca" }}>
+                    <div className="cz-ide-input-warn is-error" role="alert">
                       <strong>Input required:</strong> {customInputErr}
                     </div>
                   )}

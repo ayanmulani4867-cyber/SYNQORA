@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import "./styles/app.css";
 import "./styles/polish.css";
 import { AuthProvider, useAuth } from "./context/AuthContext.jsx";
+import { ThemeProvider } from "./context/ThemeContext.jsx";
 import AppShell from "./components/AppShell.jsx";
 import JoinTestModal from "./components/JoinTestModal.jsx";
 import { RoleGuard, SkeletonRows, ToastProvider } from "./components/UiHelpers.jsx";
@@ -103,10 +104,12 @@ function AppRoutes() {
 
 export default function App() {
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <AppRoutes />
-      </AuthProvider>
-    </ToastProvider>
+    <ThemeProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <AppRoutes />
+        </AuthProvider>
+      </ToastProvider>
+    </ThemeProvider>
   );
 }

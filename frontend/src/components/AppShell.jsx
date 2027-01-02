@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { apiRequest } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { ThemeToggle } from "../context/ThemeContext.jsx";
 import { makeSwrScope, prefetchSwr } from "../swrCache.js";
 
 const _ROUTE_PREFETCH = {
@@ -364,6 +365,8 @@ export default function AppShell({ children, onOpenJoinTest }) {
                 Join Test
               </button>
             )}
+
+            <ThemeToggle />
 
             <div style={{ position: "relative" }}>
               <button

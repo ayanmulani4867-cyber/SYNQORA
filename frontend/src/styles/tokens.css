@@ -24,6 +24,7 @@
   /* Borders & Dividers */
   --cz-border: #e3e8f0;
   --cz-border-strong: #cbd4e1;
+  --cz-ring-track: #e8edf5;
 
   /* Semantic */
   --cz-success: #15803d;
@@ -64,6 +65,56 @@
     Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
   --cz-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     "Liberation Mono", "Courier New", monospace;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Brand & Accents */
+  --cz-primary: #3b82f6;
+  --cz-primary-hover: #60a5fa;
+  --cz-primary-active: #2563eb;
+  --cz-primary-soft: rgba(59, 130, 246, 0.16);
+  --cz-primary-tint: rgba(96, 165, 250, 0.3);
+
+  /* Surfaces */
+  --cz-canvas: #0b1120;
+  --cz-surface: #11192c;
+  --cz-surface-muted: #1a243b;
+  --cz-surface-glass: rgba(17, 25, 44, 0.9);
+  --cz-hero-start: #12203b;
+  --cz-hero-end: #172b52;
+
+  /* Text */
+  --cz-text: #f1f5f9;
+  --cz-text-secondary: #cbd5e1;
+  --cz-text-muted: #94a3b8;
+  --cz-text-inverse: #0b1120;
+
+  /* Borders & Dividers */
+  --cz-border: #22304a;
+  --cz-border-strong: #334565;
+  --cz-ring-track: #22304a;
+
+  /* Semantic */
+  --cz-success: #4ade80;
+  --cz-success-bg: rgba(34, 197, 94, 0.16);
+  --cz-success-dot: #22c55e;
+  --cz-warning: #fbbf24;
+  --cz-warning-bg: rgba(245, 158, 11, 0.16);
+  --cz-warning-dot: #f59e0b;
+  --cz-danger: #f87171;
+  --cz-danger-bg: rgba(239, 68, 68, 0.16);
+  --cz-danger-dot: #ef4444;
+  --cz-info: #60a5fa;
+  --cz-info-bg: rgba(59, 130, 246, 0.18);
+
+  /* Deeper ambient shadows on dark surfaces */
+  --cz-shadow-xs: 0 1px 2px rgba(2, 6, 23, 0.38);
+  --cz-shadow-sm: 0 2px 6px rgba(2, 6, 23, 0.36), 0 8px 20px -4px rgba(2, 6, 23, 0.32);
+  --cz-shadow-md: 0 6px 16px -4px rgba(2, 6, 23, 0.45), 0 18px 36px -10px rgba(2, 6, 23, 0.5);
+  --cz-shadow-lg: 0 12px 28px -6px rgba(2, 6, 23, 0.55), 0 28px 56px -12px rgba(2, 6, 23, 0.65);
+  --cz-shadow-glow: 0 8px 22px -6px rgba(59, 130, 246, 0.45);
 }
 
 *,

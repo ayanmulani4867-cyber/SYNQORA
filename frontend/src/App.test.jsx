@@ -111,4 +111,24 @@ describe("SYNQORA dashboard shell & polish tests", () => {
     });
     expect(screen.queryByText(/Secret Admin Panel/i)).not.toBeInTheDocument();
   });
+
+  it("toggles between light and dark mode and persists the choice", async () => {
+    window.localStorage.removeItem("synqora_theme");
+    delete document.documentElement.dataset.theme;
+    const { fireEvent } = await import("@testing-library/react");
+
+    render(<App />);
+    const toggle = await screen.findByRole("button", { name: /Switch to dark mode/i });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    fireEvent.click(toggle);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(window.localStorage.getItem("synqora_theme")).toBe("dark");
+    expect(screen.getByRole("button", { name: /Switch to light mode/i })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: /Switch to light mode/i }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(window.localStorage.getItem("synqora_theme")).toBe("light");
+  });
 });

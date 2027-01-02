@@ -32,7 +32,7 @@ function ProgressRing({ solved = 0, total = 0, breakdown = null }) {
             cy="74"
             r={radius}
             fill="none"
-            stroke="#e8edf5"
+            stroke="var(--cz-ring-track)"
             strokeWidth={stroke}
           />
           <circle

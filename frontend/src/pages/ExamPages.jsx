@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Clock, ShieldAlert } from "lucide-react";
 import { apiRequest, formatDateTime } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { ThemeToggle, useTheme } from "../context/ThemeContext.jsx";
 import { getSwrData, getSwrGen, invalidateSwrPath, makeSwrScope, setSwrData } from "../swrCache.js";
 import { ConfirmModal, InlineCodeText, SkeletonRows, useToast } from "../components/UiHelpers.jsx";
 
@@ -289,6 +290,7 @@ export function StrictExamPage() {
   const [error, setError] = useState("");
 
   const finalizedRef = useRef(false);
+  const { isDark } = useTheme();
   const wasFullscreenRef = useRef(Boolean(document.fullscreenElement));
   const saveTimersRef = useRef({});
   const lastBoundedSaveRef = useRef({});
@@ -591,6 +593,7 @@ export function StrictExamPage() {
               {saveLabel}
             </span>
           )}
+          <ThemeToggle compact />
           <button type="button" className="cz-btn cz-btn-primary cz-btn-sm" onClick={() => setFinishModal(true)}>Finish Test</button>
         </div>
       </header>
@@ -668,13 +671,16 @@ export function StrictExamPage() {
                   fontSize: "0.9rem",
                   resize: "none",
                   outline: "none",
+                  background: "var(--cz-surface)",
+                  color: "var(--cz-text)",
                 }}
               />
             ) : (
-              <Suspense fallback={<textarea value={curAns.source} onChange={(e) => updateAnswer(q.problem_id, { source: e.target.value })} style={{ width: "100%", height: "100%", border: "none", padding: 14, fontFamily: "var(--cz-font-mono)" }} />}>
+              <Suspense fallback={<textarea value={curAns.source} onChange={(e) => updateAnswer(q.problem_id, { source: e.target.value })} style={{ width: "100%", height: "100%", border: "none", padding: 14, fontFamily: "var(--cz-font-mono)", background: "var(--cz-surface)", color: "var(--cz-text)" }} />}>
                 <MonacoEditor
                   height="100%"
                   language={curAns.language === "cpp" ? "cpp" : curAns.language}
+                  theme={isDark ? "vs-dark" : "light"}
                   value={curAns.source}
                   onChange={(val) => updateAnswer(q.problem_id, { source: val ?? "" })}
                   onMount={(editor, monaco) => {

@@ -3,18 +3,22 @@ import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
 import { apiRequest, safeNextPath } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
+import { ThemeToggle } from "../context/ThemeContext.jsx";
 import { useToast } from "../components/UiHelpers.jsx";
 
 function AuthShell({ title, subtitle, children }) {
   return (
     <div className="cz-auth-page">
       <div className="cz-auth-card cz-modal-anim">
-        <Link to="/" className="cz-brand" style={{ padding: 0, height: "auto", marginBottom: 18 }}>
-          <span className="cz-brand-badge" aria-hidden="true">
-            &lt;/&gt;
-          </span>
-          <span>SYNQORA</span>
-        </Link>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 18 }}>
+          <Link to="/" className="cz-brand" style={{ padding: 0, height: "auto" }}>
+            <span className="cz-brand-badge" aria-hidden="true">
+              &lt;/&gt;
+            </span>
+            <span>SYNQORA</span>
+          </Link>
+          <ThemeToggle compact />
+        </div>
         <h1 style={{ fontSize: "1.4rem", fontWeight: 700, letterSpacing: "-0.02em" }}>{title}</h1>
         {subtitle && (
           <p style={{ color: "var(--cz-text-secondary)", fontSize: "0.875rem", marginTop: 4, marginBottom: 20 }}>
