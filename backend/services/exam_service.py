@@ -3,18 +3,37 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import uuid
 from datetime import timedelta, timezone
 from typing import Any
 
-from flask import current_app
+from flask import current_app, has_app_context
 from pymongo.errors import DuplicateKeyError
 
 from backend.extensions import get_db, get_redis
-from backend.security import constant_time_eq, iso_utc, parse_object_id, utcnow
+from backend.security import check_rate_limit, constant_time_eq, iso_utc, parse_object_id, utcnow
 from backend.services.audit_service import log_audit
+from backend.services.execution_service import (
+    _SYNC_EXEC_SEM,
+    _get_runner,
+    _maybe_dispatch_inline_fallback,
+    is_worker_online,
+    serialize_run,
+    serialize_submission,
+)
+from backend.services.grading_service import grade_against_cases
+from backend.services.harness_service import wrap_source_for_execution
 from backend.services.problem_service import SUPPORTED_LANGUAGES
 from backend.services.queue_service import enqueue_job
+from backend.services.runner_adapter import (
+    RunnerLanguageError,
+    RunnerPermanentError,
+    RunnerUnavailableError,
+)
 from backend.services.test_service import can_manage_test
+
+logger = logging.getLogger("synqora.exam")
 
 HEARTBEAT_FLAG_SECONDS = 15
 HEARTBEAT_FINALIZE_SECONDS = 60
@@ -280,6 +299,9 @@ def _serialize_attempt(attempt_doc: dict[str, Any], test_doc: dict[str, Any], db
         if not ver:
             continue
         ans = (attempt_doc.get("answers") or {}).get(str(q["problem_id"])) or {}
+        sub_doc = db.submissions.find_one(
+            {"attempt_id": attempt_doc["_id"], "problem_id": q["problem_id"], "scope": "exam"}
+        )
         questions_out.append(
             {
                 "problem_id": str(q["problem_id"]),
@@ -296,7 +318,12 @@ def _serialize_attempt(attempt_doc: dict[str, Any], test_doc: dict[str, Any], db
                 "allowed_languages": ver.get("allowed_languages", list(SUPPORTED_LANGUAGES)),
                 "time_limit_ms": ver.get("time_limit_ms", 1000),
                 "memory_limit_mb": ver.get("memory_limit_mb", 128),
+                "execution_mode": ver.get("execution_mode", "auto"),
+                "checker_mode": ver.get("checker_mode", "exact"),
+                "checker_config": ver.get("checker_config") or {},
+                "function_spec": ver.get("function_spec"),
                 "sample_cases": ver.get("sample_cases", []),
+                "latest_submission": serialize_submission(sub_doc, include_source=False) if sub_doc else None,
                 "saved_answer": {
                     "language": ans.get("language", ver.get("allowed_languages", ["python"])[0]),
                     "source": ans.get("source", ""),
@@ -418,6 +445,379 @@ def save_exam_answer(actor: dict[str, Any], session_doc: dict[str, Any], test_id
             "server_time": iso_utc(now),
         }
     }, 200
+
+
+def _resolve_active_exam_question(
+    actor: dict[str, Any],
+    session_doc: dict[str, Any],
+    test_id: str,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, tuple[dict[str, Any], int] | None]:
+    oid = parse_object_id(test_id)
+    if oid is None:
+        return None, ({"error": "Test not found."}, 404)
+    db = get_db()
+    attempt = db.test_attempts.find_one({"test_id": oid, "user_id": actor["_id"], "is_current": True})
+    if not attempt:
+        return None, ({"error": "No active attempt found."}, 404)
+    if attempt.get("state") != "active":
+        return None, ({"error": "Attempt is finalized. Code can no longer be run or submitted.", "code": "attempt_finalized"}, 409)
+    now = utcnow()
+    deadline = _ensure_utc(attempt.get("deadline_at"))
+    if deadline and now > deadline:
+        finalize_attempt(db, attempt["_id"], reason="time_expired", actor_id=actor["_id"])
+        return None, ({"error": "Time expired. Attempt has been finalized.", "code": "time_expired"}, 409)
+    bind_hash = _session_binding_hash(session_doc)
+    if attempt.get("session_binding_hash") and not constant_time_eq(attempt["session_binding_hash"], bind_hash):
+        return None, ({"error": "Session conflict. Use the original browser session.", "code": "session_conflict"}, 409)
+
+    problem_id = str(payload.get("problem_id") or "").strip()
+    test_doc = db.tests.find_one({"_id": oid})
+    if not test_doc:
+        return None, ({"error": "Test not found."}, 404)
+    q_entry = next((q for q in test_doc.get("questions", []) if str(q["problem_id"]) == problem_id), None)
+    if not q_entry:
+        return None, ({"error": "Question does not belong to this test."}, 400)
+    version_doc = db.problem_versions.find_one({"_id": q_entry["version_id"]})
+    if not version_doc:
+        return None, ({"error": "Question version unavailable."}, 400)
+
+    language = str(payload.get("language") or "").strip().lower()
+    allowed_langs = version_doc.get("allowed_languages", list(SUPPORTED_LANGUAGES))
+    if language not in allowed_langs:
+        return None, ({"error": f"Language '{language}' is not allowed for this question."}, 400)
+
+    source = payload.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return None, ({"error": "Source code cannot be empty."}, 400)
+    max_src = int(current_app.config.get("MAX_SOURCE_BYTES", 65536))
+    if len(source.encode("utf-8")) > max_src:
+        return None, ({"error": "Source code exceeds maximum allowed size."}, 413)
+
+    return {
+        "db": db,
+        "test_oid": oid,
+        "test_doc": test_doc,
+        "attempt": attempt,
+        "q_entry": q_entry,
+        "problem_id": problem_id,
+        "version_doc": version_doc,
+        "language": language,
+        "source": source,
+        "now": now,
+    }, None
+
+
+def run_exam_code(actor: dict[str, Any], session_doc: dict[str, Any], test_id: str, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Run code for a question inside an active exam attempt against sample or custom stdin (never hidden cases)."""
+    runner = _get_runner()
+    if not runner.is_configured:
+        return (
+            {
+                "error": "Code execution runner is unavailable. Configure ONLINECOMPILER_API_KEY or RUNNER_URL.",
+                "code": "runner_unavailable",
+            },
+            503,
+        )
+    allowed, retry_after = check_rate_limit(f"run:exam:{actor['_id']}", limit=20, window_seconds=60)
+    if not allowed:
+        return {"error": f"Rate limit exceeded. Retry in {retry_after}s.", "code": "rate_limited"}, 429
+
+    ctx, err_resp = _resolve_active_exam_question(actor, session_doc, test_id, payload)
+    if err_resp is not None or ctx is None:
+        return err_resp or ({"error": "Invalid request."}, 400)
+
+    version_doc = ctx["version_doc"]
+    input_source = str(payload.get("input_source") or "sample").strip().lower()
+    if input_source not in {"custom", "sample"}:
+        return {"error": "input_source must be 'custom' or 'sample'."}, 400
+
+    sample_index: int | None = None
+    if input_source == "sample":
+        sample_cases = version_doc.get("sample_cases") or []
+        if not sample_cases:
+            stdin = ""
+            input_source = "custom"
+        else:
+            raw_idx = payload.get("sample_index", 0)
+            if isinstance(raw_idx, bool):
+                return {"error": "Invalid sample_index."}, 400
+            try:
+                sample_index = int(raw_idx)
+            except (TypeError, ValueError):
+                return {"error": "Invalid sample_index."}, 400
+            if not (0 <= sample_index < len(sample_cases)):
+                return {"error": f"Sample #{sample_index + 1} does not exist for this question."}, 400
+            raw_sample_input = sample_cases[sample_index].get("input", "")
+            stdin = "" if raw_sample_input is None else str(raw_sample_input)
+    else:
+        raw_stdin = payload.get("stdin")
+        if raw_stdin is not None and not isinstance(raw_stdin, str):
+            return {"error": "Custom input must be plain text (string)."}, 400
+        stdin = "" if raw_stdin is None else raw_stdin
+
+    max_in = int(current_app.config.get("MAX_STDIN_BYTES", 65536))
+    if len(stdin.encode("utf-8")) > max_in:
+        return {"error": "Input exceeds maximum allowed size."}, 413
+
+    db = ctx["db"]
+    time_limit_ms = int(version_doc.get("time_limit_ms", 2000))
+    memory_limit_mb = int(version_doc.get("memory_limit_mb", 128))
+    job_key = f"run:exam:{uuid.uuid4().hex}"
+    run_doc = {
+        "job_key": job_key,
+        "user_id": actor["_id"],
+        "problem_id": ctx["q_entry"]["problem_id"],
+        "test_id": ctx["test_oid"],
+        "attempt_id": ctx["attempt"]["_id"],
+        "language": ctx["language"],
+        "source": ctx["source"],
+        "input_source": input_source,
+        "sample_index": sample_index,
+        "stdin": stdin,
+        "time_limit_ms": time_limit_ms,
+        "memory_limit_mb": memory_limit_mb,
+        "status": "queued",
+        "outcome": None,
+        "stdout": "",
+        "stderr": "",
+        "compile_output": "",
+        "message": "",
+        "runtime_ms": None,
+        "memory_kb": None,
+        "created_at": ctx["now"],
+        "completed_at": None,
+    }
+
+    exec_source = wrap_source_for_execution(
+        ctx["language"],
+        ctx["source"],
+        version_doc.get("function_spec"),
+        execution_mode=version_doc.get("execution_mode", "auto"),
+    )
+
+    sync_enabled = bool(current_app.config.get("SYNC_EXECUTION_ENABLED", False))
+    if sync_enabled and time_limit_ms <= 8000 and _SYNC_EXEC_SEM.acquire(blocking=False):
+        try:
+            try:
+                res = runner.execute(
+                    language=ctx["language"],
+                    source_code=exec_source,
+                    stdin=stdin,
+                    time_limit_ms=time_limit_ms,
+                    memory_limit_mb=memory_limit_mb,
+                )
+                run_doc.update(
+                    {
+                        "status": "completed",
+                        "outcome": res["outcome"],
+                        "stdout": res["stdout"],
+                        "stderr": res["stderr"],
+                        "compile_output": res["compile_output"],
+                        "message": res["message"],
+                        "runtime_ms": res["runtime_ms"],
+                        "memory_kb": res["memory_kb"],
+                        "completed_at": utcnow(),
+                    }
+                )
+                ins = db.runs.insert_one(run_doc)
+                run_doc["_id"] = ins.inserted_id
+                return {"run": serialize_run(run_doc), "job_id": str(run_doc["_id"]), "sync": True}, 200
+            except (RunnerPermanentError, RunnerLanguageError) as exc:
+                run_doc.update(
+                    {
+                        "status": "failed",
+                        "outcome": "infra_error",
+                        "message": str(exc),
+                        "completed_at": utcnow(),
+                    }
+                )
+                ins = db.runs.insert_one(run_doc)
+                run_doc["_id"] = ins.inserted_id
+                return {"run": serialize_run(run_doc), "job_id": str(run_doc["_id"]), "sync": True}, 200
+            except RunnerUnavailableError:
+                pass
+        finally:
+            _SYNC_EXEC_SEM.release()
+
+    ins = db.runs.insert_one(run_doc)
+    run_doc["_id"] = ins.inserted_id
+    job_doc = enqueue_job(
+        db=db,
+        redis_client=get_redis(),
+        namespace=current_app.config["REDIS_NAMESPACE"],
+        stream_name=current_app.config["WORKER_STREAM_NAME"],
+        job_key=job_key,
+        kind="practice_run",
+        ref_id=str(run_doc["_id"]),
+        max_retries=int(current_app.config.get("WORKER_MAX_RETRIES", 3)),
+    )
+    _maybe_dispatch_inline_fallback(db, job_key, bool(job_doc.get("enqueued_to_redis")))
+    return {"run": serialize_run(run_doc), "job_id": str(run_doc["_id"])}, 202
+
+
+def submit_exam_question(actor: dict[str, Any], session_doc: dict[str, Any], test_id: str, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Save and immediately grade one exam question against pinned hidden cases WITHOUT ending the exam."""
+    runner = _get_runner()
+    if not runner.is_configured:
+        return (
+            {
+                "error": "Code execution runner is unavailable. Configure ONLINECOMPILER_API_KEY or RUNNER_URL.",
+                "code": "runner_unavailable",
+            },
+            503,
+        )
+    allowed, retry_after = check_rate_limit(f"submit:exam:{actor['_id']}", limit=15, window_seconds=60)
+    if not allowed:
+        return {"error": f"Rate limit exceeded. Retry in {retry_after}s.", "code": "rate_limited"}, 429
+
+    ctx, err_resp = _resolve_active_exam_question(actor, session_doc, test_id, payload)
+    if err_resp is not None or ctx is None:
+        return err_resp or ({"error": "Invalid request."}, 400)
+
+    db = ctx["db"]
+    attempt = ctx["attempt"]
+    problem_id = ctx["problem_id"]
+    version_doc = ctx["version_doc"]
+    now = ctx["now"]
+
+    # Persist latest submitted code atomically on the active attempt.
+    rev_field = f"answers.{problem_id}.revision"
+    updated_att = db.test_attempts.find_one_and_update(
+        {"_id": attempt["_id"], "state": "active"},
+        {
+            "$set": {
+                f"answers.{problem_id}.language": ctx["language"],
+                f"answers.{problem_id}.source": ctx["source"],
+                f"answers.{problem_id}.updated_at": now,
+                "last_heartbeat_at": now,
+                "updated_at": now,
+            },
+            "$inc": {rev_field: 1},
+        },
+        return_document=True,
+    )
+    if not updated_att:
+        return {"error": "Attempt was finalized before this submission arrived.", "code": "attempt_finalized"}, 409
+
+    new_rev = int(updated_att["answers"][problem_id]["revision"])
+    queue_key = f"exam:{attempt['_id']}:{problem_id}:r{new_rev}"
+    hidden_case_count = int(version_doc.get("hidden_case_count", 0))
+    time_limit_ms = int(version_doc.get("time_limit_ms", 1000))
+    memory_limit_mb = int(version_doc.get("memory_limit_mb", 128))
+    checker_mode = version_doc.get("checker_mode", "exact")
+
+    existing_sub = db.submissions.find_one(
+        {"attempt_id": attempt["_id"], "problem_id": ctx["q_entry"]["problem_id"], "scope": "exam"}
+    )
+    sub_updates = {
+        "user_id": actor["_id"],
+        "client_request_id": queue_key,
+        "job_key": queue_key,
+        "scope": "exam",
+        "test_id": ctx["test_oid"],
+        "attempt_id": attempt["_id"],
+        "problem_id": ctx["q_entry"]["problem_id"],
+        "problem_version_id": version_doc["_id"],
+        "version_number": int(version_doc["version_number"]),
+        "language": ctx["language"],
+        "source": ctx["source"],
+        "status": "queued",
+        "verdict": None,
+        "passed_count": 0,
+        "total_count": hidden_case_count,
+        "case_outcomes": [],
+        "error_summary": "",
+        "infra_error": False,
+        "received_at": now,
+        "graded_at": None,
+    }
+    if existing_sub:
+        db.submissions.update_one({"_id": existing_sub["_id"]}, {"$set": sub_updates})
+        sub_doc = {**existing_sub, **sub_updates}
+    else:
+        sub_updates["created_at"] = now
+        ins = db.submissions.insert_one(sub_updates)
+        sub_doc = {**sub_updates, "_id": ins.inserted_id}
+
+    sync_enabled = bool(current_app.config.get("SYNC_EXECUTION_ENABLED", False))
+    max_sync_cases = int(current_app.config.get("SYNC_SUBMIT_MAX_CASES", 8))
+    concurrency = int(current_app.config.get("RUNNER_SUBMIT_CONCURRENCY", 4))
+    if (
+        sync_enabled
+        and 0 < hidden_case_count <= max_sync_cases
+        and time_limit_ms <= 5000
+        and _SYNC_EXEC_SEM.acquire(blocking=False)
+    ):
+        try:
+            hidden_cases = list(
+                db.problem_hidden_cases.find(
+                    {
+                        "problem_id": ctx["q_entry"]["problem_id"],
+                        "version_number": int(version_doc["version_number"]),
+                    },
+                    {"case_index": 1, "input": 1, "expected_output": 1, "_id": 0},
+                ).sort("case_index", 1)
+            )
+            exec_source = wrap_source_for_execution(
+                ctx["language"],
+                ctx["source"],
+                version_doc.get("function_spec"),
+                execution_mode=version_doc.get("execution_mode", "auto"),
+            )
+            graded = grade_against_cases(
+                runner=runner,
+                language=ctx["language"],
+                source_code=exec_source,
+                hidden_cases=hidden_cases,
+                time_limit_ms=time_limit_ms,
+                memory_limit_mb=memory_limit_mb,
+                checker_mode=checker_mode,
+                checker_config=version_doc.get("checker_config"),
+                max_concurrency=concurrency,
+                idempotency_key=f"synqora-exam-{sub_doc['_id']}-r{new_rev}",
+            )
+            if not (graded["infra_error"] and not graded.get("permanent_error")):
+                final_status = "infra_error" if graded["infra_error"] else "graded"
+                updates = {
+                    "status": final_status,
+                    "verdict": graded["verdict"],
+                    "passed_count": graded["passed_count"],
+                    "total_count": graded["total_count"],
+                    "case_outcomes": graded["case_outcomes"],
+                    "error_summary": graded["error_summary"],
+                    "infra_error": bool(graded["infra_error"]),
+                    "graded_at": utcnow(),
+                }
+                db.submissions.update_one({"_id": sub_doc["_id"]}, {"$set": updates})
+                sub_doc.update(updates)
+                return {
+                    "submission": serialize_submission(sub_doc, include_source=False),
+                    "saved_revision": new_rev,
+                    "job_id": str(sub_doc["_id"]),
+                    "sync": True,
+                }, 200
+        except Exception as exc:
+            logger.warning("Exam sync submit fell back to queue (%s)", exc.__class__.__name__)
+        finally:
+            _SYNC_EXEC_SEM.release()
+
+    job_doc = enqueue_job(
+        db=db,
+        redis_client=get_redis(),
+        namespace=current_app.config["REDIS_NAMESPACE"],
+        stream_name=current_app.config["WORKER_STREAM_NAME"],
+        job_key=queue_key,
+        kind="submission",
+        ref_id=str(sub_doc["_id"]),
+        max_retries=int(current_app.config.get("WORKER_MAX_RETRIES", 3)),
+    )
+    _maybe_dispatch_inline_fallback(db, queue_key, bool(job_doc.get("enqueued_to_redis")))
+    return {
+        "submission": serialize_submission(sub_doc, include_source=False),
+        "saved_revision": new_rev,
+        "job_id": str(sub_doc["_id"]),
+    }, 202
 
 
 def record_heartbeat(actor: dict[str, Any], session_doc: dict[str, Any], test_id: str) -> tuple[dict[str, Any], int]:
@@ -583,38 +983,65 @@ def finalize_attempt(db, attempt_id, reason: str, actor_id=None, redis_client=No
             if not isinstance(source, str) or not source.strip():
                 # Missing answer receives zero with no runner job needed.
                 continue
-            job_key = f"exam:{updated['_id']}:{pid_str}"
-            sub_doc = {
-                "user_id": updated["user_id"],
-                "client_request_id": job_key,
-                "job_key": job_key,
-                "scope": "exam",
-                "test_id": updated["test_id"],
-                "attempt_id": updated["_id"],
-                "problem_id": q["problem_id"],
-                "problem_version_id": q["version_id"],
-                "version_number": int(q["version_number"]),
-                "language": language,
-                "source": source,
-                "status": "queued",
-                "verdict": None,
-                "passed_count": 0,
-                "total_count": 0,
-                "case_outcomes": [],
-                "error_summary": "",
-                "infra_error": False,
-                "received_at": now,
-                "created_at": now,
-                "graded_at": None,
-            }
-            try:
-                res = db.submissions.insert_one(sub_doc)
-                sub_id = str(res.inserted_id)
-            except DuplicateKeyError:
-                existing_sub = db.submissions.find_one({"job_key": job_key})
-                sub_id = str(existing_sub["_id"]) if existing_sub else None
+            existing_sub = db.submissions.find_one(
+                {"attempt_id": updated["_id"], "problem_id": q["problem_id"], "scope": "exam"}
+            )
+            if (
+                existing_sub
+                and existing_sub.get("status") == "graded"
+                and existing_sub.get("source") == source
+                and existing_sub.get("language") == language
+            ):
+                # Student already submitted and graded this exact code inside the exam.
+                continue
+
+            if (
+                existing_sub
+                and existing_sub.get("status") in {"queued", "grading"}
+                and existing_sub.get("source") == source
+                and existing_sub.get("language") == language
+            ):
+                job_key = existing_sub["job_key"]
+                sub_id = str(existing_sub["_id"])
+            else:
+                rev_tag = int(ans.get("revision", 0))
+                job_key = f"exam:{updated['_id']}:{pid_str}:final{rev_tag}"
+                sub_fields = {
+                    "user_id": updated["user_id"],
+                    "client_request_id": job_key,
+                    "job_key": job_key,
+                    "scope": "exam",
+                    "test_id": updated["test_id"],
+                    "attempt_id": updated["_id"],
+                    "problem_id": q["problem_id"],
+                    "problem_version_id": q["version_id"],
+                    "version_number": int(q["version_number"]),
+                    "language": language,
+                    "source": source,
+                    "status": "queued",
+                    "verdict": None,
+                    "passed_count": 0,
+                    "total_count": 0,
+                    "case_outcomes": [],
+                    "error_summary": "",
+                    "infra_error": False,
+                    "received_at": now,
+                    "graded_at": None,
+                }
+                if existing_sub:
+                    db.submissions.update_one({"_id": existing_sub["_id"]}, {"$set": sub_fields})
+                    sub_id = str(existing_sub["_id"])
+                else:
+                    sub_fields["created_at"] = now
+                    try:
+                        res = db.submissions.insert_one(sub_fields)
+                        sub_id = str(res.inserted_id)
+                    except DuplicateKeyError:
+                        dup = db.submissions.find_one({"job_key": job_key})
+                        sub_id = str(dup["_id"]) if dup else None
+
             if sub_id and rc is not None and ns and sn:
-                enqueue_job(
+                job_doc = enqueue_job(
                     db=db,
                     redis_client=rc,
                     namespace=ns,
@@ -624,6 +1051,8 @@ def finalize_attempt(db, attempt_id, reason: str, actor_id=None, redis_client=No
                     ref_id=sub_id,
                     max_retries=3,
                 )
+                if has_app_context():
+                    _maybe_dispatch_inline_fallback(db, job_key, bool(job_doc.get("enqueued_to_redis")))
 
     db.test_attempts.update_one({"_id": oid}, {"$set": {"state": "finalized", "updated_at": utcnow()}})
     return {
@@ -632,6 +1061,58 @@ def finalize_attempt(db, attempt_id, reason: str, actor_id=None, redis_client=No
         "finalize_reason": reason,
         "receipt": receipt_preview,
     }
+
+
+def recover_stuck_exam_submissions(db, test_id=None, limit: int = 25) -> int:
+    """Dispatch queued exam submissions via inline remote-runner fallback when no worker is online."""
+    if not has_app_context() or current_app.config.get("TESTING"):
+        return 0
+    if not current_app.config.get("ALLOW_INLINE_RUNNER_FALLBACK", True):
+        return 0
+    stale_s = int(current_app.config.get("WORKER_HEARTBEAT_STALE_SECONDS", 45))
+    if is_worker_online(db, stale_seconds=stale_s):
+        return 0
+
+    query: dict[str, Any] = {"scope": "exam", "status": "queued"}
+    if test_id is not None:
+        oid = parse_object_id(test_id) if not hasattr(test_id, "binary") else test_id
+        if oid is not None:
+            query["test_id"] = oid
+
+    stuck = list(db.submissions.find(query, {"_id": 1, "job_key": 1}).sort("received_at", 1).limit(max(1, limit)))
+    if not stuck:
+        return 0
+
+    rc = None
+    ns = current_app.config.get("REDIS_NAMESPACE")
+    sn = current_app.config.get("WORKER_STREAM_NAME")
+    try:
+        rc = get_redis()
+    except Exception:
+        rc = None
+
+    dispatched = 0
+    for sub in stuck:
+        job_key = sub.get("job_key")
+        if not job_key:
+            continue
+        if not db.grading_jobs.find_one({"job_key": job_key}, {"_id": 1}) and rc is not None and ns and sn:
+            enqueue_job(
+                db=db,
+                redis_client=rc,
+                namespace=ns,
+                stream_name=sn,
+                job_key=job_key,
+                kind="submission",
+                ref_id=str(sub["_id"]),
+                max_retries=int(current_app.config.get("WORKER_MAX_RETRIES", 3)),
+            )
+        # Force inline fallback since worker_online is False (atomic job lease prevents duplicate execution).
+        if _maybe_dispatch_inline_fallback(db, job_key, False):
+            dispatched += 1
+    if dispatched:
+        logger.info("Recovered %d queued exam submission(s) via inline remote-runner fallback.", dispatched)
+    return dispatched
 
 
 def get_host_live_monitor(actor: dict[str, Any], test_id: str) -> tuple[dict[str, Any], int]:

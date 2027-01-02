@@ -281,6 +281,11 @@ def get_test_results(actor: dict[str, Any], test_id: str) -> tuple[dict[str, Any
         }, 200
 
     if not res_doc:
+        try:
+            from backend.services.exam_service import recover_stuck_exam_submissions
+            recover_stuck_exam_submissions(db, test_id=oid)
+        except Exception:
+            pass
         live = calculate_test_results(test_doc, db)
         return {
             "result": {
@@ -297,7 +302,24 @@ def get_test_results(actor: dict[str, Any], test_id: str) -> tuple[dict[str, Any
             "preview": True,
         }, 200
 
-    return {"result": _serialize_result(res_doc, is_host=True, actor_id=str(actor["_id"]), public_ranking=True)}, 200
+    stale_snapshot = False
+    live_pending_count = int(res_doc.get("pending_infra_count", 0))
+    if live_pending_count > 0:
+        try:
+            from backend.services.exam_service import recover_stuck_exam_submissions
+            recover_stuck_exam_submissions(db, test_id=oid)
+        except Exception:
+            pass
+        live = calculate_test_results(test_doc, db)
+        live_pending_count = int(live["pending_infra_count"])
+        if live_pending_count < int(res_doc.get("pending_infra_count", 0)):
+            stale_snapshot = True
+
+    return {
+        "result": _serialize_result(res_doc, is_host=True, actor_id=str(actor["_id"]), public_ranking=True),
+        "stale_snapshot": stale_snapshot,
+        "live_pending_count": live_pending_count,
+    }, 200
 
 
 def get_attempt_source_drilldown(actor: dict[str, Any], test_id: str, attempt_id: str) -> tuple[dict[str, Any], int]:

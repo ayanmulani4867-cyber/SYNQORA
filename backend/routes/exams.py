@@ -11,8 +11,10 @@ from backend.services.exam_service import (
     finalize_attempt,
     record_heartbeat,
     record_strict_event,
+    run_exam_code,
     save_exam_answer,
     start_or_resume_attempt,
+    submit_exam_question,
 )
 
 exams_bp = Blueprint("exams", __name__)
@@ -43,6 +45,22 @@ def attempt_route(test_id: str):
 def save_answer_route(test_id: str):
     payload = request.get_json(silent=True) or {}
     body, status = save_exam_answer(g.current_user, g.current_session, test_id, payload)
+    return jsonify(body), status
+
+
+@exams_bp.post("/<test_id>/run")
+@require_auth
+def run_code_route(test_id: str):
+    payload = request.get_json(silent=True) or {}
+    body, status = run_exam_code(g.current_user, g.current_session, test_id, payload)
+    return jsonify(body), status
+
+
+@exams_bp.post("/<test_id>/submit")
+@require_auth
+def submit_question_route(test_id: str):
+    payload = request.get_json(silent=True) or {}
+    body, status = submit_exam_question(g.current_user, g.current_session, test_id, payload)
     return jsonify(body), status
 
 

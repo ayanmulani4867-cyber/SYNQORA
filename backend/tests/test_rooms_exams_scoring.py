@@ -248,3 +248,157 @@ def test_decimal_scoring_ties_exports_and_dashboard_privacy(app):
     dash = c1.get("/api/dashboard/student").get_json()
     assert dash["metrics"]["problems_solved"] == 1
     assert dash["metrics"]["accepted_submissions"] == 2
+
+
+def test_exam_run_submit_and_inline_finalize_preservation(app, monkeypatch):
+    """Students can Run Code & Submit per question inside an active exam without ending the test."""
+    from backend.services.runner_adapter import OnlineCompilerAdapter
+
+    class _MockResp:
+        def __init__(self, data):
+            self.status_code = 200
+            self._data = data
+            self.headers = {}
+
+        def json(self):
+            return self._data
+
+    class _MockSess:
+        def post(self, url, headers=None, json=None, timeout=None):
+            code = json["code"]
+            if url.endswith("/api/run-tests/"):
+                tests_out = []
+                for t in json["tests"]:
+                    if "WRONG" in code:
+                        tests_out.append({"verdict": "wrong_answer", "hidden": False, "time": "0.01", "memory": "10000", "output": "0\n", "error": "", "truncated": False})
+                    else:
+                        a, b = map(int, t["input"].split())
+                        tests_out.append({"verdict": "accepted", "hidden": False, "time": "0.01", "memory": "10000", "output": f"{a + b}\n", "error": "", "truncated": False})
+                return _MockResp({"verdict": tests_out[0]["verdict"], "compile_error": None, "tests": tests_out})
+            a, b = map(int, json["input"].split())
+            return _MockResp({"status": "success", "exit_code": 0, "time": "0.02", "memory": "10000", "output": f"{a + b}\n", "error": ""})
+
+    monkeypatch.setitem(app.config, "SYNC_EXECUTION_ENABLED", True)
+    app.extensions["runner_adapter"] = OnlineCompilerAdapter(api_key="exam-test-key", session=_MockSess())
+
+    make_user(app, "host@example.com", "host_u", role="faculty", faculty_status="approved")
+    make_user(app, "stu@example.com", "stu_u")
+    host_c, host_h = login_client(app, "host@example.com")
+    stu_c, stu_h = login_client(app, "stu@example.com")
+
+    # Create a PRIVATE problem (not accessible via public /api/runs).
+    prob = host_c.post(
+        "/api/problems",
+        json={
+            "title": "Exam Private Sum",
+            "topic": "Basics",
+            "difficulty": "easy",
+            "visibility": "private",
+            "statement": "Read two integers and print their sum.",
+            "input_format": "Two integers",
+            "output_format": "One integer",
+            "allowed_languages": ["python"],
+            "execution_mode": "stdin",
+            "checker_mode": "token",
+            "sample_cases": [{"input": "10 20\n", "output": "30"}],
+            "hidden_cases": [{"input": "1 2\n", "output": "3"}, {"input": "-5 8\n", "output": "3"}],
+        },
+        headers=host_h,
+    ).get_json()["problem"]
+    pid = prob["id"]
+    assert host_c.post(f"/api/problems/{pid}/publish", headers=host_h).status_code == 200
+
+    test_obj = host_c.post(
+        "/api/tests",
+        json={"title": "Live Exam Run", "duration_minutes": 15, "seat_limit": 5, "questions": [{"problem_id": pid, "marks": 20}], "publish_now": True},
+        headers=host_h,
+    ).get_json()["test"]
+    tid = test_obj["id"]
+    stu_c.post("/api/tests/join", json={"code": test_obj["active_join_code"]}, headers=stu_h)
+    host_c.post(f"/api/tests/{tid}/start", headers=host_h)
+    stu_c.post(f"/api/exams/{tid}/accept-rules", headers=stu_h)
+    stu_c.post(f"/api/exams/{tid}/attempt", headers=stu_h)
+
+    # 1. Run Code on sample input works on private problem
+    run_sample = stu_c.post(
+        f"/api/exams/{tid}/run",
+        json={"problem_id": pid, "language": "python", "source": "a,b=map(int,input().split())\nprint(a+b)", "input_source": "sample", "sample_index": 0},
+        headers=stu_h,
+    )
+    assert run_sample.status_code == 200
+    assert run_sample.get_json()["run"]["stdout"].strip() == "30"
+
+    # 2. Run Code on custom input works verbatim
+    run_custom = stu_c.post(
+        f"/api/exams/{tid}/run",
+        json={"problem_id": pid, "language": "python", "source": "a,b=map(int,input().split())\nprint(a+b)", "input_source": "custom", "stdin": "42 58"},
+        headers=stu_h,
+    )
+    assert run_custom.status_code == 200
+    assert run_custom.get_json()["run"]["stdout"].strip() == "100"
+
+    # 3. Submit WRONG answer (does NOT finish exam)
+    sub1 = stu_c.post(
+        f"/api/exams/{tid}/submit",
+        json={"problem_id": pid, "language": "python", "source": "# WRONG\nprint(0)"},
+        headers=stu_h,
+    )
+    assert sub1.status_code == 200
+    assert sub1.get_json()["submission"]["verdict"] == "wrong_answer"
+
+    # 4. Re-submit CORRECT answer (upserts single scope=exam row, hides hidden data)
+    good_src = "a,b=map(int,input().split())\nprint(a+b)"
+    sub2 = stu_c.post(
+        f"/api/exams/{tid}/submit",
+        json={"problem_id": pid, "language": "python", "source": good_src},
+        headers=stu_h,
+    )
+    assert sub2.status_code == 200
+    sub2_json = sub2.get_json()["submission"]
+    assert sub2_json["verdict"] == "accepted"
+    assert sub2_json["passed_count"] == 2
+    assert sub2_json["total_count"] == 2
+    assert "expected_output" not in str(sub2_json)
+
+    db = app.extensions["mongo_db"]
+    assert db.submissions.count_documents({"test_id": __import__("bson").ObjectId(tid), "scope": "exam"}) == 1
+
+    # 5. Resume attempt still active and includes latest_submission
+    att_check = stu_c.post(f"/api/exams/{tid}/attempt", headers=stu_h).get_json()["attempt"]
+    assert att_check["state"] == "active"
+    assert att_check["questions"][0]["latest_submission"]["verdict"] == "accepted"
+
+    # 6. Finish Test preserves the already-graded accepted submission (no reset to queued!)
+    fin = stu_c.post(f"/api/exams/{tid}/finish", headers=stu_h)
+    assert fin.status_code == 200
+    saved_sub = db.submissions.find_one({"test_id": __import__("bson").ObjectId(tid), "scope": "exam"})
+    assert saved_sub["status"] == "graded" and saved_sub["verdict"] == "accepted"
+
+    # 7. After finalization, /run and /submit are rejected with 409
+    assert stu_c.post(f"/api/exams/{tid}/run", json={"problem_id": pid, "language": "python", "source": good_src}, headers=stu_h).status_code == 409
+    assert stu_c.post(f"/api/exams/{tid}/submit", json={"problem_id": pid, "language": "python", "source": good_src}, headers=stu_h).status_code == 409
+
+    # 8. Host live preview shows 20.00 / 20.00 with zero pending_infra_count
+    res_preview = host_c.get(f"/api/tests/{tid}/results").get_json()
+    assert res_preview["result"]["pending_infra_count"] == 0
+    assert res_preview["result"]["rows"][0]["total_score"] == "20.00"
+    assert res_preview["result"]["rows"][0]["pending_infra_error"] is False
+
+    # 9. Simulate stale published snapshot (v1 saved with pending_infra_count=1) -> stale_snapshot=True
+    db.test_results.insert_one({
+        "test_id": __import__("bson").ObjectId(tid),
+        "test_title": test_obj["title"],
+        "result_version": 1,
+        "is_current": True,
+        "scoring_mode": "partial",
+        "max_marks": "20.00",
+        "pending_infra_count": 1,
+        "rows": [],
+        "published_by": "host",
+        "published_at": utcnow(),
+        "released": True,
+    })
+    res_stale = host_c.get(f"/api/tests/{tid}/results").get_json()
+    assert res_stale["stale_snapshot"] is True
+    assert res_stale["live_pending_count"] == 0
+

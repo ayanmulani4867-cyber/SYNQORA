@@ -287,7 +287,12 @@ export function FacultyTestControlPage() {
       testStateRef.current = td.test?.state || "";
       setRoster(rd.roster || []);
       setMonitor(md);
-      if (resData) setResults(resData.result);
+      if (resData) {
+        setResults({
+          ...resData.result,
+          _stale_snapshot: Boolean(resData.stale_snapshot),
+        });
+      }
       setError("");
     } catch (e) {
       if (e.name === "AbortError") return;
@@ -476,6 +481,20 @@ export function FacultyTestControlPage() {
             <a className="cz-btn cz-btn-secondary cz-btn-sm" href={`/api/tests/${id}/results/export?format=pdf`}><Download size={13} /> PDF</a>
           </div>
         </div>
+        {results?._stale_snapshot && (
+          <div className="cz-alert cz-alert-success" style={{ marginBottom: 12 }}>
+            <div>
+              Background grading has completed for previously pending submission(s). Click <strong>Publish Results</strong> above to save an updated result version with the latest scores.
+            </div>
+          </div>
+        )}
+        {!results?._stale_snapshot && results?.pending_infra_count > 0 && (
+          <div className="cz-alert cz-alert-warning" style={{ marginBottom: 12 }}>
+            <div>
+              {results.pending_infra_count} submission(s) were queued or encountered a runner error when this snapshot was saved. Refresh shortly and click <strong>Publish Results</strong> once grading finishes.
+            </div>
+          </div>
+        )}
         {!results?.rows?.length ? (
           <div className="cz-empty">No attempts recorded yet.</div>
         ) : (
