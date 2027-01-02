@@ -104,6 +104,7 @@ export default function ProblemBankPage() {
   const { user } = useAuth();
   const toast = useToast();
   const [items, setItems] = useState([]);
+  const [scopeFilter, setScopeFilter] = useState("bank"); // bank | mine
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -114,10 +115,10 @@ export default function ProblemBankPage() {
   const [versionsModal, setVersionsModal] = useState(null);
   const [error, setError] = useState("");
 
-  async function load() {
+  async function load(nextScope = scopeFilter) {
     setLoading(true);
     try {
-      const res = await apiRequest("/api/problems?scope=mine&limit=50");
+      const res = await apiRequest(`/api/problems?scope=${nextScope}&limit=50`);
       setItems(res.items || []);
     } catch (err) {
       setError(err.message);
@@ -127,8 +128,8 @@ export default function ProblemBankPage() {
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    load(scopeFilter);
+  }, [scopeFilter]);
 
   function startCreate() {
     setEditingId(null);
@@ -279,12 +280,30 @@ export default function ProblemBankPage() {
         <div>
           <h1 style={{ fontSize: "1.5rem", fontWeight: 700 }}>Question Bank</h1>
           <p style={{ color: "var(--cz-text-secondary)", fontSize: "0.9rem" }}>
-            Hidden test cases are stored separately and never returned to students. Starter code is prohibited.
+            {user?.role === "admin"
+              ? "Hidden test cases are stored separately and never returned to students. Starter code is prohibited."
+              : "View and reuse public questions added by admins alongside your own drafts. Hidden test cases remain private."}
           </p>
         </div>
-        <button type="button" className="cz-btn cz-btn-primary" onClick={startCreate}>
-          <Plus size={16} /> New Problem
-        </button>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`cz-btn cz-btn-sm ${scopeFilter === "bank" ? "cz-btn-primary" : "cz-btn-secondary"}`}
+            onClick={() => setScopeFilter("bank")}
+          >
+            All Bank
+          </button>
+          <button
+            type="button"
+            className={`cz-btn cz-btn-sm ${scopeFilter === "mine" ? "cz-btn-primary" : "cz-btn-secondary"}`}
+            onClick={() => setScopeFilter("mine")}
+          >
+            My Problems
+          </button>
+          <button type="button" className="cz-btn cz-btn-primary" onClick={startCreate}>
+            <Plus size={16} /> New Problem
+          </button>
+        </div>
       </div>
 
       {error && <div className="cz-alert cz-alert-error" role="alert">{error}</div>}
@@ -565,42 +584,60 @@ export default function ProblemBankPage() {
                 </tr>
               </thead>
               <tbody>
-                {items.map((p) => (
-                  <tr key={p.id}>
-                    <td><strong>{p.title}</strong></td>
-                    <td>{p.topic}</td>
-                    <td><span className={`cz-badge cz-badge-${p.difficulty}`}>{p.difficulty}</span></td>
-                    <td><span className="cz-badge cz-badge-info">{p.execution_mode || "auto"}</span></td>
-                    <td>{p.visibility}</td>
-                    <td>
-                      <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => viewVersions(p)}>
-                        <History size={12} /> v{p.latest_version}
-                      </button>
-                    </td>
-                    <td>{p.hidden_case_count}</td>
-                    <td><span className="cz-badge cz-badge-info">{p.status}</span></td>
-                    <td>
-                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        <Link to={`/practice/${p.id}`} className="cz-btn cz-btn-secondary cz-btn-sm">
-                          <ExternalLink size={13} /> Preview
-                        </Link>
-                        <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => startEdit(p.id)}>
-                          <Edit3 size={13} /> Edit
-                        </button>
-                        {p.status !== "published" && (
-                          <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => publish(p.id)}>
-                            <CheckCircle2 size={13} /> Publish
-                          </button>
+                {items.map((p) => {
+                  const canManage = user?.role === "admin" || (Boolean(p.owner_id) && p.owner_id === user?.id);
+                  return (
+                    <tr key={p.id}>
+                      <td>
+                        <strong>{p.title}</strong>
+                        {!canManage && p.visibility === "public" && (
+                          <span className="cz-badge cz-badge-info" style={{ marginLeft: 8, fontSize: "0.7rem" }}>
+                            Shared
+                          </span>
                         )}
-                        {p.status !== "archived" && (
-                          <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => setArchiveTarget(p)}>
-                            <Archive size={13} /> Archive
+                      </td>
+                      <td>{p.topic}</td>
+                      <td><span className={`cz-badge cz-badge-${p.difficulty}`}>{p.difficulty}</span></td>
+                      <td><span className="cz-badge cz-badge-info">{p.execution_mode || "auto"}</span></td>
+                      <td>{p.visibility}</td>
+                      <td>
+                        {canManage ? (
+                          <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => viewVersions(p)}>
+                            <History size={12} /> v{p.latest_version}
                           </button>
+                        ) : (
+                          <span className="cz-badge cz-badge-info">v{p.latest_version}</span>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>{p.hidden_case_count}</td>
+                      <td><span className="cz-badge cz-badge-info">{p.status}</span></td>
+                      <td>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          <Link to={`/practice/${p.id}`} className="cz-btn cz-btn-secondary cz-btn-sm">
+                            <ExternalLink size={13} /> Preview
+                          </Link>
+                          {canManage && (
+                            <>
+                              <button type="button" className="cz-btn cz-btn-secondary cz-btn-sm" onClick={() => startEdit(p.id)}>
+                                <Edit3 size={13} /> Edit
+                              </button>
+                              {p.status !== "published" && (
+                                <button type="button" className="cz-btn cz-btn-soft cz-btn-sm" onClick={() => publish(p.id)}>
+                                  <CheckCircle2 size={13} /> Publish
+                                </button>
+                              )}
+                              {p.status !== "archived" && (
+                                <button type="button" className="cz-btn cz-btn-danger cz-btn-sm" onClick={() => setArchiveTarget(p)}>
+                                  <Archive size={13} /> Archive
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

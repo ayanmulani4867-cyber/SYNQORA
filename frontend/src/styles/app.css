@@ -1284,6 +1284,10 @@
   position: relative;
 }
 
+.cz-exam-inline-actions {
+  display: none;
+}
+
 .cz-console {
   border-top: 1px solid var(--cz-border);
   background: var(--cz-canvas);
@@ -1388,16 +1392,34 @@
   .cz-ws-header-actions {
     width: 100%;
     flex: 1 0 100%;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px;
   }
   .cz-ws-header-actions > .cz-btn {
-    flex: 1 1 0;
+    flex: 1 1 auto;
+    min-width: 88px;
     justify-content: center;
     white-space: nowrap;
+    padding: 7px 10px;
+    font-size: 0.8rem;
   }
   .cz-ws-header-actions > .cz-save-pill {
     flex: 1 0 100%;
     justify-content: center;
+  }
+  .cz-exam-inline-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--cz-surface);
+    border-top: 1px solid var(--cz-border);
+    border-bottom: 1px solid var(--cz-border);
+  }
+  .cz-exam-inline-actions > .cz-btn {
+    width: 100%;
+    justify-content: center;
+    min-height: 40px;
   }
   .cz-ws-body {
     flex-direction: column;

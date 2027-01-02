@@ -962,8 +962,8 @@ export function StrictExamPage() {
         </section>
 
         <section className="cz-ws-right">
-          <div className="cz-editor-toolbar">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="cz-editor-toolbar" style={{ flexWrap: "wrap", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <select
                 className="cz-select"
                 style={{ width: 130, padding: "5px 10px" }}
@@ -1025,6 +1025,27 @@ export function StrictExamPage() {
                 />
               </Suspense>
             )}
+          </div>
+
+          <div className="cz-exam-inline-actions" aria-label="Run and submit actions">
+            <button
+              type="button"
+              className="cz-btn cz-btn-secondary cz-btn-sm"
+              disabled={runBlocked || Boolean(busyAction)}
+              onClick={handleRunExam}
+            >
+              {busyAction === "run" ? <Loader2 size={14} className="cz-spin" /> : <Play size={14} />}
+              {busyAction === "run" ? "Running…" : "Run Code"}
+            </button>
+            <button
+              type="button"
+              className="cz-btn cz-btn-primary cz-btn-sm"
+              disabled={runBlocked || Boolean(busyAction)}
+              onClick={handleSubmitExam}
+            >
+              {busyAction === "submit" ? <Loader2 size={14} className="cz-spin" /> : <Send size={14} />}
+              {busyAction === "submit" ? "Submitting…" : "Submit Code"}
+            </button>
           </div>
 
           <div className="cz-console">
