@@ -1232,6 +1232,12 @@ export default function PracticeWorkspace() {
                       </div>
                     )}
 
+                    {matchedSampleIdx >= 0 && matchedSamplePass === true && exactRunStdin.trim() !== "" && source.trim() !== "" && !programReadsStdin(language, source) && (
+                      <div className="cz-ide-input-warn" role="note" style={{ borderRadius: 6, border: "1px solid rgba(245, 158, 11, 0.35)" }}>
+                        <strong>Heads up:</strong> Your code does not read from standard input (<code>stdin</code>). Hardcoded values (like <code>n = 3</code>) can match Sample {matchedSampleIdx + 1} but will fail hidden test cases on Submit — read input dynamically (e.g. <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code>).
+                      </div>
+                    )}
+
                     {consoleOut.compile_output && (
                       <div>
                         <strong style={{ fontSize: "0.78rem", color: "var(--cz-danger)" }}>Compiler Output:</strong>
@@ -1341,7 +1347,15 @@ export default function PracticeWorkspace() {
 
                     {subResult.verdict === "wrong_answer" && (
                       <div style={{ fontSize: "0.8rem", fontFamily: "var(--cz-font-sans)", color: "var(--cz-text-secondary)" }}>
-                        Output did not match expected output on {subResult.total_count - subResult.passed_count} test case(s). Print only the answer (no prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>), check edge cases (0, negatives, large values), and avoid extra spaces or blank lines.
+                        {sampleCases.some((c) => String(c.input ?? "").trim() !== "") && source.trim() !== "" && !programReadsStdin(language, source) ? (
+                          <>
+                            <strong>Your code does not read from standard input (<code>stdin</code>).</strong> Do not hardcode values like <code>n = 3</code> or <code>a = 10</code> — the judge feeds different hidden test values automatically. Read them using <code>input()</code>, <code>scanf</code>, <code>cin</code>, or <code>Scanner</code> and print only the final answer.
+                          </>
+                        ) : (
+                          <>
+                            Output did not match expected output on {subResult.total_count - subResult.passed_count} test case(s). Print only the answer (no prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>), check edge cases (0, negatives, large values), and avoid extra spaces or blank lines.
+                          </>
+                        )}
                       </div>
                     )}
 
