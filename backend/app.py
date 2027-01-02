@@ -62,11 +62,20 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     if auto_seed and not app.config.get("TESTING"):
         try:
             with app.app_context():
-                from backend.services.problem_service import seed_beginner_problems
+                from backend.services.problem_service import (
+                    repair_malformed_sample_addition_problem,
+                    seed_beginner_problems,
+                )
                 seeded = seed_beginner_problems()
                 created_count = sum(1 for item in seeded if item.get("created"))
                 if created_count:
                     app.logger.info("Auto-seeded %d easy Basic Programming problem(s).", created_count)
+                rep = repair_malformed_sample_addition_problem()
+                if rep.get("repaired"):
+                    app.logger.info(
+                        "Repaired malformed sample/hidden cases on 'Addition of Two Numbers' (v%s).",
+                        rep.get("version"),
+                    )
         except Exception as exc:
             app.logger.warning("Beginner problem auto-seed skipped on startup: %s", exc)
 

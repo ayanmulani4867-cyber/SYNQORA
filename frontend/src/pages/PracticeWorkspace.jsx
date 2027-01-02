@@ -856,7 +856,7 @@ export default function PracticeWorkspace() {
 
           <div className="cz-alert cz-alert-info" style={{ marginTop: 16 }}>
             <div>
-              <strong>Java requirement:</strong> Name your public entry class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank.
+              <strong>Java requirement:</strong> Name your public entry class <code>Main</code> with <code>public static void main(String[] args)</code>. Every language starts completely blank. <strong>Output tip:</strong> print only the final answer (avoid prompts like <code>input(&quot;Enter: &quot;)</code> or labels like <code>Sum =</code>).
             </div>
           </div>
 

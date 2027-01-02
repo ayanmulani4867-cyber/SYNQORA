@@ -1044,3 +1044,53 @@ def seed_beginner_problems(actor: dict[str, Any] | None = None, admin_identifier
         )
     return results
 
+
+def repair_malformed_sample_addition_problem(actor: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Surgically repair 'Addition of Two Numbers' if Sample 1 still holds pasted label text.
+
+    Uses update_problem() so prior immutable versions remain intact and caches are invalidated.
+    Strict signature match ensures clean or later-edited records are never touched.
+    """
+    db = get_db()
+    doc = db.problems.find_one({"slug": "addition-of-two-numbers"})
+    if not doc:
+        return {"repaired": False, "reason": "not_found"}
+
+    samples = doc.get("sample_cases") or []
+    first_input = str(samples[0].get("input", "")) if samples and isinstance(samples[0], dict) else ""
+    first_low = first_input.lower()
+    if "sample 1:" not in first_low or "hidden 1:" not in first_low:
+        return {"repaired": False, "reason": "already_clean", "problem_id": str(doc["_id"])}
+
+    if actor is None:
+        actor = db.users.find_one({"role": "admin", "status": "active"}, sort=[("created_at", 1)])
+        if actor is None:
+            return {"repaired": False, "reason": "no_admin", "problem_id": str(doc["_id"])}
+    if actor.get("role") != "admin":
+        raise RuntimeError("repair_malformed_sample_addition_problem requires an admin actor.")
+
+    body, status = update_problem(
+        actor,
+        str(doc["_id"]),
+        {
+            "memory_limit_mb": max(128, int(doc.get("memory_limit_mb") or 128)),
+            "checker_mode": "token",
+            "sample_cases": [
+                {"input": "10 20\n", "output": "30", "explanation": "10 + 20 = 30."}
+            ],
+            "hidden_cases": [
+                {"input": "5 7\n", "output": "12"},
+                {"input": "-5 10\n", "output": "5"},
+                {"input": "0 0\n", "output": "0"},
+            ],
+        },
+    )
+    if status != 200:
+        raise RuntimeError(f"Failed to repair 'Addition of Two Numbers': {body.get('error', status)}")
+    return {
+        "repaired": True,
+        "problem_id": str(doc["_id"]),
+        "version": body["problem"]["latest_version"],
+    }
+
+

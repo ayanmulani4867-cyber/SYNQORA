@@ -281,3 +281,83 @@ def test_seed_beginner_problems_idempotent_and_gradable(app):
     finally:
         app.config["SYNC_EXECUTION_ENABLED"] = old_sync
 
+
+def test_repair_malformed_sample_addition_problem(app):
+    from backend.services.problem_service import repair_malformed_sample_addition_problem
+
+    admin = make_user(app, "repadm@example.com", "repadm", role="admin")
+    make_user(app, "repstu@example.com", "repstu", role="student")
+    admin_c, admin_h = login_client(app, "repadm@example.com")
+    stud_c, stud_h = login_client(app, "repstu@example.com")
+
+    bad_res = admin_c.post(
+        "/api/problems",
+        json={
+            "title": "Addition of Two Numbers",
+            "topic": "Basics",
+            "difficulty": "easy",
+            "visibility": "public",
+            "statement": "Read two integers and print their sum.",
+            "input_format": "Two integers",
+            "output_format": "Sum",
+            "allowed_languages": ["c", "cpp", "java", "python"],
+            "memory_limit_mb": 16,
+            "checker_mode": "token",
+            "sample_cases": [
+                {
+                    "input": "Sample 1: Input 10 20 | Output 30\nHidden 1: Input 5 7 | Output 12\nHidden 2: Input -5 10 | Output 5\nHidden 3: Input 0 0 | Output 0\n-5 10\t5\n0 0\t0",
+                    "output": "30",
+                }
+            ],
+            "hidden_cases": [{"input": "Hidden 1: Input 5 7 | Output 12", "output": "12"}],
+        },
+        headers=admin_h,
+    )
+    assert bad_res.status_code == 201
+    pid = bad_res.get_json()["problem"]["id"]
+    admin_c.post(f"/api/problems/{pid}/publish", headers=admin_h)
+
+    with app.app_context():
+        rep1 = repair_malformed_sample_addition_problem(actor=admin)
+        assert rep1["repaired"] is True
+        assert rep1["version"] == 2
+        rep2 = repair_malformed_sample_addition_problem(actor=admin)
+        assert rep2["repaired"] is False
+        assert rep2["reason"] == "already_clean"
+
+    # Prior version preserved
+    versions = admin_c.get(f"/api/problems/{pid}/versions").get_json()["versions"]
+    assert len(versions) == 2
+
+    # Clean sample & 3 hidden cases verified via grading
+    pub = stud_c.get(f"/api/problems/{pid}").get_json()["problem"]
+    assert pub["sample_cases"][0]["input"] == "10 20\n"
+    assert pub["sample_cases"][0]["output"] == "30"
+    assert pub["memory_limit_mb"] == 128
+    assert pub["hidden_case_count"] == 3
+
+    class _AddRunner:
+        is_configured = True
+
+        def execute(self, language, source_code, stdin, time_limit_ms, memory_limit_mb):
+            a, b = map(int, stdin.strip().split())
+            return {"outcome": "ok", "stdout": f"{a + b}\n", "stderr": "", "compile_output": "", "message": "", "runtime_ms": 5, "memory_kb": 1000}
+
+    old_sync = app.config.get("SYNC_EXECUTION_ENABLED")
+    app.config["SYNC_EXECUTION_ENABLED"] = True
+    app.extensions["runner_adapter"] = _AddRunner()
+    try:
+        sub = stud_c.post(
+            "/api/submissions",
+            json={"problem_id": pid, "language": "python", "source": "a,b=map(int,input().split());print(a+b)", "client_request_id": "rep-ok-1"},
+            headers=stud_h,
+        )
+        assert sub.status_code == 200
+        sdata = sub.get_json()["submission"]
+        assert sdata["verdict"] == "accepted"
+        assert sdata["passed_count"] == 3
+        assert sdata["total_count"] == 3
+    finally:
+        app.config["SYNC_EXECUTION_ENABLED"] = old_sync
+
+
