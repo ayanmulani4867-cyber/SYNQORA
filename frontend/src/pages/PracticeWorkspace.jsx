@@ -326,6 +326,7 @@ export default function PracticeWorkspace() {
 
   function handleCodeChange(nextVal) {
     const val = nextVal ?? "";
+    sourceRef.current = val;
     draftDirtyRef.current = true;
     setSource(val);
     if (!user) return;
@@ -341,6 +342,7 @@ export default function PracticeWorkspace() {
   async function confirmClearDraft() {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     setClearModalOpen(false);
+    sourceRef.current = "";
     setSource("");
     if (!user) {
       toast.info("Editor cleared.");
